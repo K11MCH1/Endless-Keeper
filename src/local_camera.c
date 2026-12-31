@@ -45,6 +45,7 @@
 #include "world_pages.h"
 #include "map_blocks.h"
 #include "world_stream.h"
+#include "world_deathmatch.h"
 #include "world_attract.h"
 
 #include <math.h>
@@ -1300,11 +1301,12 @@ static void interpolate_camera_deviations(void)
     int32_t total_deviation_x = (int32_t)interpolated_deviation_x;
     int32_t total_deviation_y = (int32_t)interpolated_deviation_y;
     struct Dungeon* dungeon = get_players_num_dungeon(my_player_number);
-    if (dungeon->camera_deviate_quake != 0) {
+    const TbBool quakes = !dm_event_disabled(DmE_Quakes);
+    if (quakes && dungeon->camera_deviate_quake != 0) {
         total_deviation_x += UNSYNC_RANDOM(80) - 40;
         total_deviation_y += UNSYNC_RANDOM(80) - 40;
     }
-    const int tremble = world_boss_tremble(&local_state.camera.current[CamIV_Isometric].mappos);
+    const int tremble = quakes ? world_boss_tremble(&local_state.camera.current[CamIV_Isometric].mappos) : 0;
     if (tremble > 0)
     {
         total_deviation_x += (int)UNSYNC_RANDOM(tremble * 2 + 1) - tremble;

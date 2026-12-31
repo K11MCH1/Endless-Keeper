@@ -80,6 +80,9 @@
 #include "world_migrate.h"
 #include "world_dark.h"
 #include "world_expedition.h"
+#include "world_deathmatch.h"
+#include "dm_lobby.h"
+#include "world_gen.h"
 #include "ui_safe_area.h"
 #include "world_progress.h"
 #include "world_alarm.h"
@@ -114,6 +117,9 @@ static long pmap_block_of(int level)
     const long tenths = (level >= 0) ? 10L * pmap_zoom_levels[min(level, (int)(sizeof(pmap_zoom_levels) - 1))]
         : (long)pmap_far_tenths[min(-level, PMAP_FAR_LEVELS) - 1];
     const long block = (tenths * RendererPhysicalHeight() + 5400) / 10800;
+    const struct DmArena *a = dm_current_arena();
+    if (a && level <= 0)
+        return max(1L,min(block,min(RendererPhysicalWidth(),RendererPhysicalHeight()) / a->side));
     return max(block, 1L);
 }
 
@@ -238,7 +244,20 @@ long get_parchment_map_area_rect(struct TbRect *map_area)
         map_area->top = 0;
         map_area->right = RendererPhysicalWidth();
         map_area->bottom = RendererPhysicalHeight();
-        return pmap_block_now();
+        const long block = pmap_block_now();
+        const struct DmArena *a = dm_current_arena();
+        if (a) {
+            const long span = a->side * block;
+            if (map_area->right > span) {
+                map_area->left = (map_area->right-span)/2;
+                map_area->right = map_area->left + span;
+            }
+            if (map_area->bottom > span) {
+                map_area->top = (map_area->bottom-span)/2;
+                map_area->bottom = map_area->top + span;
+            }
+        }
+        return block;
     }
     struct TbRect bkgnd_area;
     get_parchment_background_area_rect(&bkgnd_area);
@@ -653,6 +672,7 @@ void draw_map_parchment(void)
 }
 
 enum OverheadMapStyle {
+    OMapSt_Lava = 146, OMapSt_Water = 85,
     OMapSt_Unchanged = 256,
     OMapSt_Tagged,
     OMapSt_TaggedGems,
@@ -763,10 +783,10 @@ static int get_overhead_mapblock_style(const struct Map* mapblk, const struct Sl
         return OMapSt_Unchanged;
     }
     if (slb->kind == SlbT_LAVA) {
-        return 146;
+        return OMapSt_Lava;
     }
     if (slb->kind == SlbT_WATER) {
-        return 85;
+        return OMapSt_Water;
     }
     if (slb->kind == SlbT_PURPLE) {
         return 255;
@@ -833,8 +853,8 @@ static int get_overhead_world_style(MapSlabCoord slb_x, MapSlabCoord slb_y, Play
     case PCC_Rock: return 0;
     case PCC_Gold: return OMapSt_Gold;
     case PCC_Gems: return OMapSt_Gems;
-    case PCC_Lava: return 146;
-    case PCC_Water: return 85;
+    case PCC_Lava: return OMapSt_Lava;
+    case PCC_Water: return OMapSt_Water;
     case PCC_Purple: return 255;
     case PCC_RockFloor: return pixmap.ghost[3];
     case PCC_Abyss: return OMapSt_Abyss;
@@ -922,6 +942,45 @@ static void draw_overhead_style_row(unsigned char* dstrow, int map_w, const int*
         }
         slb_x += run;
         dstblock += run_width;
+    }
+}
+
+/* A fully explored opening board, before any units move. Resolve every
+ * terrain style against the real Full Map background and blend tables once.
+ * Freeze neutral rooms on one frame of their normal four-colour cycle. */
+void parchment_dm_preview(const struct DmArena *arena, unsigned char *pixels)
+{
+    const struct DmBoard *b = &dm_room.board;
+    const int count = dm_room.roster.count;
+    const TbBool reveal = dm_resources_shown(&dm_room.rules);
+    const int styles[WgS_COUNT] = {
+        [WgS_Rock] = 0, [WgS_Earth] = OMapSt_Wall, [WgS_Wall] = OMapSt_Wall,
+        [WgS_Gold] = reveal ? OMapSt_Gold : OMapSt_Wall,
+        [WgS_DenseGold] = reveal ? OMapSt_Gold : OMapSt_Wall,
+        [WgS_Gems] = reveal ? OMapSt_Gems : OMapSt_Wall,
+        [WgS_Portal] = reveal ? player_room_colours[2] : OMapSt_Wall,
+        [WgS_Path] = player_path_colours[PLAYER_NEUTRAL],
+        [WgS_Ice] = player_path_colours[PLAYER_NEUTRAL],
+        [WgS_Lava] = OMapSt_Lava, [WgS_Water] = OMapSt_Water,
+    };
+    unsigned char ink[WgS_COUNT];
+    memset(ink,PMAP_BACKGROUND,sizeof(ink));
+    draw_overhead_style_row(ink,WgS_COUNT,styles,WgS_COUNT,1);
+    wg_dm_preview(b,arena,count,pixels);
+    /* Only the generator decides which slabs are a Heart or claimed.
+     * Index each occupied chunk by its position in the unpadded grid. */
+    unsigned char seats[DmMaxSide/WG_CHUNK][DmMaxSide/WG_CHUNK] = {{0}};
+    for (int i = 0; i < count; ++i) {
+        const int cx = arena->seats[i].cx + (-arena->left-DmHome-b->inset)/WG_CHUNK;
+        const int cy = arena->seats[i].cy + (-arena->top-DmHome-b->inset)/WG_CHUNK;
+        seats[cy][cx] = i;
+    }
+    for (int i = 0; i < b->side*b->side; ++i) {
+        const int slab = pixels[i];
+        if (slab == WgS_Heart || slab == WgS_Claimed) {
+            const int cx = (i%b->side-b->inset)/WG_CHUNK, cy = (i/b->side-b->inset)/WG_CHUNK;
+            pixels[i] = dm_seat_palette(seats[cy][cx],slab == WgS_Claimed);
+        } else pixels[i] = ink[slab];
     }
 }
 
@@ -1085,9 +1144,24 @@ static void draw_overhead_world_map(const struct TbRect *map_area, long block_si
     TbPixel neutral_colour = player_room_colours[(turn / neutral_flash_rate) & 3];
     pmc_prepare(tiles_x, tiles_y, plyr_idx, draw_start);
     const uint16_t pmc_tick = (uint16_t)(draw_start / PMC_TICK_NS);
+    const struct DmArena *arena = dm_current_arena();
+    int64_t local_x = 0, local_y = 0;
+    if (arena) {
+        world_slab_to_world(view_x,view_y,&local_x,&local_y);
+        local_x -= DmHome + arena->left;
+        local_y -= DmHome + arena->top;
+    }
     for (MapSlabCoord ty = 0; ty < tiles_y; ty++) {
         for (MapSlabCoord tx = 0; tx < tiles_x; tx++) {
             styles[tx] = pmc_style(view_x + tx, view_y + ty, plyr_idx, gui_frame, neutral_colour, pmc_tick);
+            /* Read the unoccupied board under the fog so the outline cannot
+             * reveal a cutout made by an enemy base or a captured portal. */
+            const int64_t x = local_x+tx, y = local_y+ty;
+            if (arena && dm_room.active && styles[tx] == OMapSt_Unchanged &&
+                x >= 0 && y >= 0 && x < arena->side && y < arena->side &&
+                (x < DmRimDepth || x >= arena->side-DmRimDepth || y < DmRimDepth || y >= arena->side-DmRimDepth) &&
+                dm_room.board.ground[y*arena->side+x] == WgS_Rock)
+                styles[tx] = 0;
         }
         draw_overhead_style_row(omap_scratch + (size_t)ty * block_size * buf_w, buf_w, styles, tiles_x, block_size);
     }
@@ -1096,6 +1170,7 @@ static void draw_overhead_world_map(const struct TbRect *map_area, long block_si
        and the map may show a great many slabs. */
     enum { CIRCLE_GRID = 8, CIRCLE_LABELS = 6 };
     int label_x[CIRCLE_LABELS], label_y[CIRCLE_LABELS], label_circle[CIRCLE_LABELS], labels = 0;
+    if (world_endless_active())
     {
         const int gx = (int)tiles_x / CIRCLE_GRID + 2, gy = (int)tiles_y / CIRCLE_GRID + 2;
         float *dist = (float *)KfxAlloc(sizeof(float) * (size_t)gx * (size_t)gy);
@@ -1177,6 +1252,24 @@ static void draw_overhead_world_map(const struct TbRect *map_area, long block_si
     d.format = PRESENT_FORMAT_INDEXED8;
     d.palette = PRESENT_PALETTE_GAME;
     d.kind = PRESENT_KIND_COMPOSITE;
+    if (arena) {
+        /* Letterbox only the unused space and frame actual edges, never a cropped edge. */
+        const int w = RendererPhysicalWidth(), h = RendererPhysicalHeight();
+        const int l = map_area->left, t = map_area->top;
+        if (l) UIRenderer_SubmitSolidBox(0,0,l,h,0);
+        if (l+map_w < w) UIRenderer_SubmitSolidBox(l+map_w,0,w-l-map_w,h,0);
+        if (t) UIRenderer_SubmitSolidBox(l,0,map_w,t,0);
+        if (t+map_h < h) UIRenderer_SubmitSolidBox(l,t+map_h,map_w,h-t-map_h,0);
+        const TbPixel edge = LbPaletteFindColour(engine_palette, 48, 33, 13);
+        unsigned char *base = omap_scratch + (size_t)off_y * buf_w + off_x;
+        if (local_y == 0 && !off_y) memset(base,edge,map_w);
+        if ((arena->side-local_y)*block_size <= off_y+map_h+1)
+            memset(base + (size_t)(map_h-1)*buf_w,edge,map_w);
+        for (int y = 0; y < map_h; ++y) {
+            if (local_x == 0 && !off_x) base[y*buf_w] = edge;
+            if ((arena->side-local_x)*block_size <= off_x+map_w+1) base[y*buf_w+map_w-1] = edge;
+        }
+    }
     d.dst_x = map_area->left;   d.dst_y = map_area->top;
     d.dst_w = map_w;            d.dst_h = map_h;
     d.src = omap_scratch + (size_t)off_y * buf_w + off_x;
@@ -1326,6 +1419,8 @@ int draw_overhead_call_to_arms(const struct TbRect *map_area, long block_size, P
     int n = 0;
     for (int i = 0; i < DUNGEONS_COUNT; i++)
     {
+        if (i != plyr_idx && dm_match_active())
+            continue;
         if (player_uses_power_call_to_arms(i))
         {
             struct Dungeon* dungeon = get_dungeon(i);

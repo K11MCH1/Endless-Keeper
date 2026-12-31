@@ -18,6 +18,7 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "net_resync.h"
+#include "dm_lobby.h"
 #include "bflib_datetm.h"
 #include "bflib_enet.h"
 #include "net_exchange_gameplay.h"
@@ -160,36 +161,30 @@ void recall_localised_game_structure(void)
 }
 
 // resync message: ResyncHeader, then the zlib-compressed data
-char *encode_resync_message(const void * buffer, size_t total_length, size_t *message_size)
+char *pack_resync_data(uint32_t generation, const void * buffer, size_t total_length, size_t *message_size)
 {
-    TbClockMSec start_time = LbTimerClock();
     if (total_length > UINT32_MAX) {
-        ERRORLOG("Resync data too large");
         return NULL;
     }
 
     uLongf compressed_size = compressBound(total_length);
     if (compressed_size > UINT32_MAX - sizeof(ResyncHeader)) {
-        ERRORLOG("Compressed resync data too large");
         return NULL;
     }
 
     char * message_buffer = (char *) malloc(sizeof(ResyncHeader) + compressed_size);
     if (message_buffer == NULL) {
-        ERRORLOG("Failed to allocate message buffer");
         return NULL;
     }
 
     int compress_result = compress2((Bytef *)(message_buffer + sizeof(ResyncHeader)), &compressed_size, (const Bytef *)buffer, total_length, Z_BEST_SPEED);
     if (compress_result != Z_OK) {
-        ERRORLOG("Compression failed: zlib error %d", compress_result);
         free(message_buffer);
         return NULL;
     }
 
     uLong data_crc = crc32(0L, Z_NULL, 0);
     data_crc = crc32(data_crc, (const Bytef *)buffer, total_length);
-    NETLOG("Compression successful: %u -> %u bytes in %u ms", (uint32_t)total_length, (uint32_t)compressed_size, (uint32_t)(LbTimerClock() - start_time));
 
     ResyncHeader header;
     memset(&header, 0, sizeof(header));
@@ -197,10 +192,21 @@ char *encode_resync_message(const void * buffer, size_t total_length, size_t *me
     header.compressed_length = (uint32_t)compressed_size;
     header.original_length = (uint32_t)total_length;
     header.data_checksum = (uint32_t)data_crc;
-    header.gameplay_generation = netstate.gameplay_generation;
+    header.gameplay_generation = generation;
     memcpy(message_buffer, &header, sizeof(ResyncHeader));
     *message_size = sizeof(ResyncHeader) + compressed_size;
     return message_buffer;
+}
+
+char *encode_resync_message(const void *buffer, size_t total_length, size_t *message_size)
+{
+    TbClockMSec start_time = LbTimerClock();
+    char *msg = pack_resync_data(netstate.gameplay_generation,buffer,total_length,message_size);
+    if (msg)
+        NETLOG("Compression successful: %u -> %u bytes in %u ms", (uint32_t)total_length, (uint32_t)*message_size, (uint32_t)(LbTimerClock() - start_time));
+    else
+        ERRORLOG("Could not pack %u bytes of resync data", (uint32_t)total_length);
+    return msg;
 }
 
 static void send_resync_message(const char * message_buffer, size_t message_size)
@@ -422,7 +428,7 @@ char *build_resync_game_data(size_t *full_resync_len)
 
     char *lua_data = NULL;
     size_t lua_data_len = 0;
-    if (Lvl_script != NULL) {
+    if (!dm_room.active && Lvl_script != NULL) {
         lua_data = lua_get_serialised_data(&lua_data_len);
         if (lua_data == NULL) {
             save_buf_free(&game_buf);
@@ -430,7 +436,9 @@ char *build_resync_game_data(size_t *full_resync_len)
         }
     }
     size_t lua_data_offset = sizeof(uint32_t) + game_buf.len + sizeof(uint32_t);
-    size_t navigation_size = transfer_navigation_state(NULL, NavigationState_Store);
+    // A promoted thin client builds its own mesh from the restored pages. Its
+    // navigation caches belonged to the old client, and the mesh is platform-specific.
+    size_t navigation_size = dm_room.active ? 0 : transfer_navigation_state(NULL, NavigationState_Store);
     if (lua_data_len > UINT32_MAX - lua_data_offset - navigation_size) {
         ERRORLOG("Full resync data too large");
         save_buf_free(&game_buf);
@@ -478,7 +486,7 @@ char *build_resync_game_data(size_t *full_resync_len)
         memcpy(full_resync_data + lua_data_offset, lua_data, lua_data_len);
     }
     save_buf_free(&game_buf);
-    transfer_navigation_state(full_resync_data + lua_data_offset + lua_data_len, NavigationState_Store);
+    if (navigation_size) transfer_navigation_state(full_resync_data + lua_data_offset + lua_data_len, NavigationState_Store);
     free(lua_data);
     return full_resync_data;
 }
@@ -523,11 +531,12 @@ static TbBool apply_resync_game_data(const char * full_resync_data, size_t full_
         ERRORLOG("Received navigation data with wrong size: %u", (uint32_t)navigation_size);
         return false;
     }
+    if (dm_room.active && (lua_data_len || navigation_size || !world_data)) return false;
     if (Lvl_script == NULL && lua_data_len > 0) {
         ERRORLOG("Lua state is not initialized");
         return false;
     }
-    if (Lvl_script != NULL && !lua_set_serialised_data(full_resync_data + lua_data_offset, lua_data_len, false)) {
+    if (!dm_room.active && Lvl_script != NULL && !lua_set_serialised_data(full_resync_data + lua_data_offset, lua_data_len, false)) {
         return false;
     }
     // Decoded in place: fields the table excludes from sync (local UI/per-player

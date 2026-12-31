@@ -705,7 +705,7 @@ int world_keepsake_capacity(PlayerNumber p)
 
 TbBool world_keepsake_wanted(PlayerNumber plyr_idx)
 {
-    return world_mode_active() && (world_keepsake_count(plyr_idx) < world_keepsake_capacity(plyr_idx));
+    return world_endless_active() && (world_keepsake_count(plyr_idx) < world_keepsake_capacity(plyr_idx));
 }
 
 TbBool world_keepsake_room_item(const struct Thing *thing, unsigned long rrole)
@@ -732,7 +732,7 @@ TbBool world_keepsake_delivered(struct Thing *creatng, struct Thing *gem, struct
 
 TbBool world_keepsake_take(PlayerNumber p, struct Thing *gem)
 {
-    if (!world_mode_active() || !wks_player_ok(p) || !thing_exists(gem) || netstate_is_client()) /* mp: server */
+    if (!world_endless_active() || !wks_player_ok(p) || !thing_exists(gem) || netstate_is_client()) /* mp: server */
         return false;
     const int grade = world_keepsake_gem_grade(gem);
     if (grade <= 0)
@@ -758,7 +758,7 @@ TbBool world_keepsake_take(PlayerNumber p, struct Thing *gem)
 void world_keepsake_room_taken(struct Room *room, PlayerNumber oldowner, PlayerNumber newowner)
 {
     if (world_relocating(oldowner)) return; /* A move keeps the inventory even when the last Treasury becomes neutral. */
-    if (!world_mode_active() || room_is_invalid(room) || netstate_is_client() || !wks_player_ok(oldowner) || /* mp: server */
+    if (!world_endless_active() || room_is_invalid(room) || netstate_is_client() || !wks_player_ok(oldowner) || /* mp: server */
         (oldowner == game.neutral_player_num) || (oldowner == newowner) || !room_role_matches(room->kind, RoRoF_GoldStorage))
         return;
     if (player_has_room_of_role(oldowner, RoRoF_GoldStorage) || (world_keepsake_count(oldowner) == 0))
@@ -804,7 +804,7 @@ void world_keepsake_seat_reset(PlayerNumber plyr_idx)
 
 void world_keepsake_packet(PlayerNumber plyr_idx, uint32_t par1, uint32_t par2)
 {
-    if (!wks_player_ok(plyr_idx) || !world_mode_active())
+    if (!wks_player_ok(plyr_idx) || !world_endless_active())
         return;
     const int what = (int)(par2 >> 24);
     if (what == WksPk_Lock || what == WksPk_Favourite) {
@@ -852,7 +852,7 @@ void world_keepsake_packet(PlayerNumber plyr_idx, uint32_t par1, uint32_t par2)
 
 TbBool world_keepsake_event_text(const struct Event *event, char *out, size_t len)
 {
-    if ((event == NULL) || (event->kind != EvKind_Information) || !world_mode_active())
+    if ((event == NULL) || (event->kind != EvKind_Information) || !world_endless_active())
         return false;
     if ((uint32_t)event->target == (uint32_t)WKS_EVENT_FOUND)
     {
@@ -998,7 +998,7 @@ int world_keepsake_drop_table(int source, int circle, uint64_t seed, int grades[
  * reward separate until collection. custom_box shares storage with gold. */
 PlayerNumber world_reward_owner(const struct Thing *item)
 {
-    if (!world_mode_active() || !thing_exists(item) || item->class_id != TCls_Object ||
+    if (!world_endless_active() || !thing_exists(item) || item->class_id != TCls_Object ||
         !item->custom_box.reward_keeper || item->custom_box.reward_keeper > PLAYERS_COUNT)
         return PLAYER_NONE;
     if (item->model != world_progress_book_model() && !world_keepsake_gem_grade(item))
@@ -1008,7 +1008,7 @@ PlayerNumber world_reward_owner(const struct Thing *item)
 
 void world_reward_assign(struct Thing *item, PlayerNumber target)
 {
-    if (!world_mode_active() || netstate_is_client() || !thing_exists(item) || item->class_id != TCls_Object || /* mp: server */
+    if (!world_endless_active() || netstate_is_client() || !thing_exists(item) || item->class_id != TCls_Object || /* mp: server */
         target < 0 || target >= PLAYERS_COUNT || target == game.neutral_player_num || target == PLAYER_GOOD ||
         (item->model != world_progress_book_model() && !world_keepsake_gem_grade(item)))
         return;
@@ -1018,7 +1018,7 @@ void world_reward_assign(struct Thing *item, PlayerNumber target)
 
 struct Thing *world_keepsake_drop(int grade, const struct Coord3d *pos, const char *why)
 {
-    if (!world_mode_active() || netstate_is_client() || (pos == NULL)) /* mp: server */
+    if (!world_endless_active() || netstate_is_client() || (pos == NULL)) /* mp: server */
         return INVALID_THING;
     const long model = world_keepsake_object_model(grade);
     if (model <= 0)
@@ -1047,7 +1047,7 @@ void world_keepsake_raider_fell(PlayerNumber target, const struct Thing *thing)
 
 void world_keepsake_raid_over(PlayerNumber p, TbBool siege, int made, int killed, TbBool heart_fell)
 {
-    if (!world_mode_active() || netstate_is_client() || !wks_player_ok(p)) /* mp: server */
+    if (!world_endless_active() || netstate_is_client() || !wks_player_ok(p)) /* mp: server */
         return;
     const TbBool fell_seen = (wks_fall_turn[p] != 0);
     struct Coord3d pos = wks_fall[p];
@@ -1082,7 +1082,7 @@ void world_keepsake_raid_over(PlayerNumber p, TbBool siege, int made, int killed
 
 void world_keepsake_heart_destroyed(const struct Thing *heartng)
 {
-    if (!world_mode_active() || netstate_is_client() || !thing_exists(heartng)) /* mp: server */
+    if (!world_endless_active() || netstate_is_client() || !thing_exists(heartng)) /* mp: server */
         return;
     const PlayerNumber victim = heartng->owner;
     int source;
@@ -1104,7 +1104,7 @@ void world_keepsake_heart_destroyed(const struct Thing *heartng)
 void world_keepsake_site_drop(const struct Thing *heartng,int source,const char *why)
 {
     const PlayerNumber victim = heartng->owner;
-    if (!world_mode_active() || netstate_is_client()) return; /* mp: server */
+    if (!world_endless_active() || netstate_is_client()) return; /* mp: server */
     const int circle = world_keepsake_circle_at(&heartng->mappos);
     int grades[WKS_DROP_MAX];
     const int n = world_keepsake_drop_table(source, circle, world_seed() ^ ((uint64_t)heartng->index << 32) ^
@@ -1237,7 +1237,7 @@ static struct WorldKeepsakeSet *wks_new_set(TbBool generated)
 
 void world_keepsake_equip_enemy(struct Thing *t, int circle)
 {
-    if (!world_mode_active() || netstate_is_client() || !thing_is_creature(t) || t->health <= 0) /* mp: server */
+    if (!world_endless_active() || netstate_is_client() || !thing_is_creature(t) || t->health <= 0) /* mp: server */
         return;
     if (t->owner != PLAYER_GOOD && (!world_player_is_keeper(t->owner) || world_player_is_human(t->owner)))
         return;
@@ -1270,7 +1270,7 @@ void world_keepsake_equip_enemy(struct Thing *t, int circle)
 
 TbBool world_keepsake_slot(PlayerNumber p, int inv_slot, struct Thing *creatng, int creature_slot, const char *who)
 {
-    if (!world_mode_active() || netstate_is_client() || !wks_player_ok(p) || (inv_slot < 0) || (inv_slot >= WKS_SLOTS)) /* mp: server */
+    if (!world_endless_active() || netstate_is_client() || !wks_player_ok(p) || (inv_slot < 0) || (inv_slot >= WKS_SLOTS)) /* mp: server */
         return false;
     if (!thing_is_creature(creatng) || (creatng->owner != p) || (creatng->health <= 0) || creature_is_dying(creatng))
         return false;
@@ -1328,7 +1328,7 @@ static int wks_gem_worth(const struct WorldKeepsakeGem *g)
 
 TbBool world_keepsake_ai_slot(PlayerNumber p)
 {
-    if (!world_mode_active() || netstate_is_client() || !wks_player_ok(p) || (p >= PLAYERS_COUNT)) /* mp: server */
+    if (!world_endless_active() || netstate_is_client() || !wks_player_ok(p) || (p >= PLAYERS_COUNT)) /* mp: server */
         return false;
     int best_gem = -1;
     for (int i = 0; i < WKS_SLOTS; i++)
@@ -1460,7 +1460,7 @@ void world_keepsake_move(struct Thing *from, struct Thing *to)
 {
     /* (audit 2026-12-16 RUL-2: a grown-up creature lost its worn gems; the user's rule: worn gems are lost only on
        death. Every gem goes, also past a smaller creature's open slots: a slotted gem is never taken out.) */
-    if (!world_mode_active() || netstate_is_client() || !thing_is_creature(from) || !thing_is_creature(to)) /* mp: server */
+    if (!world_endless_active() || netstate_is_client() || !thing_is_creature(from) || !thing_is_creature(to)) /* mp: server */
         return;
     struct CreatureControl *fctrl = creature_control_get_from_thing(from);
     struct CreatureControl *tctrl = creature_control_get_from_thing(to);
@@ -1518,7 +1518,7 @@ static int wks_equip_test(void)
 /** The gems a creature wears: its set's (and with the test switch all of its human keeper's Inventory). */
 static int wks_worn(const struct Thing *creatng, const struct WorldKeepsakeGem **out, int max)
 {
-    if ((creatng == NULL) || (creatng->class_id != TCls_Creature) || !world_mode_active())
+    if ((creatng == NULL) || (creatng->class_id != TCls_Creature) || !world_endless_active())
         return 0;
     int n = 0;
     const struct WorldKeepsakeSet *s = wks_set_of_mut(creatng);
@@ -1784,7 +1784,7 @@ static void wks_rupture(struct Thing *shooter, struct Thing *trgtng, int seconds
 
 void world_keepsake_melee_hit(struct Thing *shooter, struct Thing *trgtng, long damage_done)
 {
-    if (!world_mode_active() || !thing_exists(shooter) || (shooter->class_id != TCls_Creature) || !thing_exists(trgtng))
+    if (!world_endless_active() || !thing_exists(shooter) || (shooter->class_id != TCls_Creature) || !thing_exists(trgtng))
         return;
     wks_after_hit(shooter,trgtng,damage_done,false,false);
     const int steal = world_keepsake_passive(shooter, WksP_Lifesteal);
@@ -1827,7 +1827,7 @@ void world_keepsake_melee_hit(struct Thing *shooter, struct Thing *trgtng, long 
 void world_keepsake_shot_hit(struct Thing *shooter, struct Thing *trgtng, long damage_done, TbBool magic)
 {
     wks_after_hit(shooter,trgtng,damage_done,magic,!magic);
-    if (!world_mode_active() || !thing_exists(shooter) || (shooter->class_id != TCls_Creature) || !thing_exists(trgtng) ||
+    if (!world_endless_active() || !thing_exists(shooter) || (shooter->class_id != TCls_Creature) || !thing_exists(trgtng) ||
         (trgtng->class_id != TCls_Creature) || (trgtng->health <= 0) || (damage_done <= 0) ||
         !players_are_enemies(shooter->owner, trgtng->owner))
         return;
@@ -1838,7 +1838,7 @@ void world_keepsake_shot_hit(struct Thing *shooter, struct Thing *trgtng, long d
 
 TbBool world_keepsake_dodges(struct Thing *trgtng, const struct Thing *shooter)
 {
-    if (!world_mode_active() || (trgtng == NULL) || (trgtng->class_id != TCls_Creature) || !thing_exists(shooter) ||
+    if (!world_endless_active() || (trgtng == NULL) || (trgtng->class_id != TCls_Creature) || !thing_exists(shooter) ||
         (shooter->class_id != TCls_Creature) || !players_are_enemies(shooter->owner, trgtng->owner))
         return false;
     const int pct = world_keepsake_passive(trgtng, WksP_Displacement);
@@ -1863,7 +1863,7 @@ static long wks_spell_instance(int spell)
 
 long world_keepsake_shot_damage(const struct Thing *firing, long shot_model, long damage)
 {
-    if (!world_mode_active() || (firing == NULL) || (firing->class_id != TCls_Creature))
+    if (!world_endless_active() || (firing == NULL) || (firing->class_id != TCls_Creature))
         return damage;
     const struct WorldKeepsakeSet *s = wks_set_of_mut(firing);
     if ((s != NULL) && ((s->lent & (1u << WksSp_Fireball)) != 0))
@@ -2033,7 +2033,7 @@ void world_keepsake_turn(void)
         const char *comma = (e != NULL) ? strchr(e, ',') : NULL;
         give_grade = (comma != NULL) ? max(1, min(WKS_GRADE_CURSED, atoi(comma + 1))) : 1;
     }
-    if (!world_mode_active() || netstate_is_client()) /* mp: server */
+    if (!world_endless_active() || netstate_is_client()) /* mp: server */
         return;
     if ((give > 0) && !given && (game.play_gameturn >= 50))
     {
@@ -2113,7 +2113,7 @@ static int wks_used_sets(void)
 
 size_t world_keepsake_save_size(void)
 {
-    if (!world_mode_active())
+    if (!world_endless_active())
         return 0;
     size_t n = 0;
     TbBool any = false;

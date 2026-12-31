@@ -51,7 +51,7 @@ static TbBool sh_contains(const struct OpPlan *p, int64_t x, int64_t y)
  * Consult the same site record on clients when drawing the creature's stats. */
 int world_sh_bonus(const struct Thing *t, int stat)
 {
-    if (!game.sh_reports || t->owner!=PLAYER_GOOD || !world_mode_active()) return 100;
+    if (!game.sh_reports || t->owner!=PLAYER_GOOD || !world_endless_active()) return 100;
     int64_t x,y;
     sh_world(t,&x,&y);
     for (int i=0; i<game.sh_reports && i<SH_INTEL; ++i)
@@ -69,7 +69,7 @@ int world_sh_bonus(const struct Thing *t, int stat)
 struct Thing *world_sh_target(struct Thing *c)
 {
     struct Thing *best=INVALID_THING;
-    if (!world_mode_active() || c->owner==PLAYER_GOOD || !sh_new()) return best;
+    if (!world_endless_active() || c->owner==PLAYER_GOOD || !sh_new()) return best;
     long distance=12*COORD_PER_STL;
     for (int i=0; i<sh_ntargets; ++i)
     {
@@ -276,7 +276,7 @@ static void sh_fountain(struct ShMission *m, MapSlabCoord sx, MapSlabCoord sy, i
  * normal freeze/thaw byte, including each step of their departure. */
 TbBool world_sh_freed(const struct Thing *t)
 {
-    if (!thing_exists(t) || t->owner!=game.neutral_player_num || t->class_id!=TCls_Creature || !world_mode_active() || !sh_new()) return false;
+    if (!thing_exists(t) || t->owner!=game.neutral_player_num || t->class_id!=TCls_Creature || !world_endless_active() || !sh_new()) return false;
     struct CreatureControl *cc=creature_control_get_from_thing(t);
     return !creature_control_invalid(cc) && (cc->party.original_objective==SH_FREED ||
         (cc->party.original_objective>=SH_LEAVE && cc->party.original_objective<=SH_LEAVE+48));
@@ -323,7 +323,7 @@ static void sh_release(struct ShMission *m, MapSlabCoord x, MapSlabCoord y, int 
 
 void world_sh_death(const struct Thing *t)
 {
-    if (t->owner!=PLAYER_GOOD || !world_mode_active() || !sh_new()) return;
+    if (t->owner!=PLAYER_GOOD || !world_endless_active() || !sh_new()) return;
     struct CreatureControl *cc=creature_control_get_from_thing(t);
     if (creature_control_invalid(cc) || cc->party.original_objective!=SH_AVATAR) return;
     int64_t x,y;

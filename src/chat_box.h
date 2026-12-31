@@ -37,6 +37,7 @@ int chat_box_wrap_private(const char *text, char rows[][CHAT_LOBBY_COLS], int ca
 /** A chat line (plyr_idx: its keeper) or the server's line (plyr_idx -1) into the box. */
 void chat_box_add(PlayerNumber plyr_idx, const char *text);
 /** Opens, closes and places the box (each frame and each turn). */
+long chat_keyboard_height(TbBool typing);
 void chat_box_turn(void);
 /** The lines alone, where the box would be: the eye, or a view without the box (possessing a creature). */
 void chat_box_draw_faded(void);

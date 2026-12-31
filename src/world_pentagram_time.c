@@ -54,7 +54,7 @@ static long wpt_dist_slabs(const struct Coord3d *a, const struct Coord3d *b)
 
 HitPoints world_pentagram_heal(const struct Thing *thing, HitPoints amount)
 {
-    if (!world_mode_active() || (amount <= 0) || !thing_exists(thing) || (thing->owner >= PLAYERS_MAX))
+    if (!world_endless_active() || (amount <= 0) || !thing_exists(thing) || (thing->owner >= PLAYERS_MAX))
         return amount;
     const int pct = FX(thing->owner, WFX_HEAL_OWN_PCT);
     if (pct == 0)
@@ -75,7 +75,7 @@ HitPoints world_pentagram_heal(const struct Thing *thing, HitPoints amount)
 
 long world_pentagram_trap_damage_pct(const struct Thing *traptng)
 {
-    if (!world_mode_active() || !thing_exists(traptng) || (traptng->owner >= PLAYERS_MAX))
+    if (!world_endless_active() || !thing_exists(traptng) || (traptng->owner >= PLAYERS_MAX))
         return 0;
     const PlayerNumber p = traptng->owner;
     long pct = FX(p, WFX_TRAP_DMG_PCT);

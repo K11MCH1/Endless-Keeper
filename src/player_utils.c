@@ -62,6 +62,8 @@
 #include "packets.h"
 #include "net_game.h"
 #include "world_pages.h"
+#include "world_deathmatch.h"
+#include "dm_lobby.h"
 #include "net_state.h"
 #include "world_workshop.h"
 #include "world_keeper_ai.h"
@@ -231,7 +233,8 @@ void set_player_as_lost_level(struct PlayerInfo *player)
     struct Dungeon* dungeon = get_dungeon(player->id_number);
     // Computing player score
     dungeon->lvstats.player_score = compute_player_final_score(player, dungeon->max_gameplay_score);
-    output_player_message(player->id_number, SMsg_LevelFailed, 0);
+    /* Deathmatch plays this once, locally, on the frozen elimination frame. */
+    if (!dm_room.active) output_player_message(player->id_number, SMsg_LevelFailed, 0);
     player_ui_cue(player->id_number, UiC_AllMenusOff, 0); /* (local_ui.c) */
     if (is_my_player(player)) {
         clear_transfered_creatures();
@@ -649,6 +652,8 @@ TbBool map_position_initially_explored_for_player(PlayerNumber plyr_idx, MapSlab
     if (slb->kind == SlbT_ROCK) {
         return true;
     }
+    if (dm_match_active() && !dm_resources_shown(NULL))
+        return false;
     // Neutral entrances are visible
     struct Room* room = room_get(slb->room_index);
     if (((mapblk->flags & SlbAtFlg_IsRoom) != 0) && (room->kind == RoK_ENTRANCE) && (slabmap_owner(slb) == game.neutral_player_num)) {

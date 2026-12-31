@@ -158,7 +158,7 @@ static int grave_affinity(ThingModel model)
 static enum GraveGate grave_gate(const struct Dungeon *d, int i, ThingModel model)
 {
     const PlayerNumber p = d->owner;
-    if (!model || !world_rules_item_on(world_undead_rule(i))) return Gr_Disabled;
+    if (!model || !world_recruit_on(i)) return Gr_Disabled;
     if (!d->creature_allowed[model]) return Gr_Circle;
     if (!get_room_slabs_count(p, RoK_GRAVEYARD)) return Gr_Graveyard;
     if ((i == Ur_Shadow || i == Ur_Zombie) && !get_room_slabs_count(p, RoK_TREASURE)) return Gr_Treasury;

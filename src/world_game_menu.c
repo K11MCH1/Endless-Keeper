@@ -102,10 +102,32 @@
 #include "world_assist.h"
 #include "world_keepsake.h"
 #include "world_stream.h"
+#include "world_deathmatch.h"
 #include "kfx/renderer/RendererManager.h"
 #include "kfx/save/SaveManager.h"
 #include "bflib_inputctrl.h"
 #include "gui_soundmsgs.h"
+#include "dm_lobby.h"
+#include "player_profile.h"
+#include "online_client.h"
+#include "world_loading.h"
+#include "net_secure.h"
+#include "player_card.h"
+#include "player_portrait.h"
+#include "bflib_sprite.h"
+#include <SDL3/SDL.h>
+#include "dm_report.h"
+#include "front_network.h"
+#include <time.h>
+#include "world_level_window.h"
+#include "world_keeper_panel.h"
+#include "world_inventory.h"
+#include "world_social_screen.h"
+#include "world_pentagram_screen.h"
+#include "front_main.h"
+#include "frontmenu_ingame_evnt.h"
+#include "map_events.h"
+#include "config_creature.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -4187,6 +4209,10 @@ static void gm_back(void)
 
 static void gm_quit(TbBool desktop)
 {
+    if (!desktop && !replay.load_enable && dm_leave_match()) {
+        world_game_menu_close();
+        return;
+    }
     gm_flush();
     gm_reset_input();
     gm.page = GmP_None;
@@ -4794,6 +4820,9 @@ TbBool world_game_menu_drag_at(long x, long y)
     const struct GmHit *h = gm_hit_at((float)x, (float)y);
     return (h != NULL) && ((h->kind == GmH_Track) || (h->kind == GmH_Bar));
 }
+
+#include "world_dm_report.inc"
+#include "player_profile_screen.inc"
 
 TbBool world_game_menu_inputs(void)
 {

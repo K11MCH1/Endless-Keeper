@@ -99,6 +99,7 @@
 #include "world_wild.h"
 #include "world_crowns.h"
 #include "world_seek.h"
+#include "world_deathmatch.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -488,6 +489,11 @@ TbBool world_progress_active(void)
     return (wpr_mode > 0) && world_mode_active();
 }
 
+TbBool world_progress_books_active(void)
+{
+    return world_progress_active() && world_endless_active();
+}
+
 ThingModel world_progress_book_model(void)
 {
     return book_model;
@@ -512,7 +518,7 @@ void world_progress_register_icons(void)
 
 long world_progress_map_icon(const struct Thing *thing)
 {
-    if ((wpr_levelup_icon <= 0) || !world_mode_active() || (lore_model <= 0) || !thing_exists(thing) ||
+    if ((wpr_levelup_icon <= 0) || dm_match_active() || !world_mode_active() || (lore_model <= 0) || !thing_exists(thing) ||
         (thing->class_id != TCls_Object) || (thing->model != lore_model) ||
         (wrl_of_levelup_kind(thing->custom_box.box_kind) < 0))
         return 0;
@@ -571,13 +577,66 @@ static TbBool kit_power(const char *name)
 
 static void update_portal_creatures(PlayerNumber p, TbBool init);
 
+/** Endless Deathmatch: the player's Library research list, in the approved level 1-5 order. Only enabled items marked as
+ *  researched are added; fixed rooms and Unlocked items are already available. Traps and doors are opened by the
+ *  Library here (the Workshop still makes and levels them). */
+static void dm_build_research_list(PlayerNumber plyr_idx, struct Dungeon *dungeon)
+{
+    dungeon->research_num = 0;
+    dungeon->current_research_idx = -1;
+    dungeon->research_progress = 0;
+    dungeon->dm_research_paid = 0;
+    dungeon->dm_research_priority = 0;
+    for (int i = 0; i < dm_research_count(); i++)
+    {
+        const struct DmResearchInfo *info = dm_research_at(i);
+        if (info == NULL)
+            continue;
+        const int key = world_game_rules_item_find(info->kind, info->name);
+        if ((key < 0) || !world_rules_item_on(key) || (world_rules_item_how(key) != WgrH_Researched))
+            continue;
+        const struct NamedCommand *desc = (info->kind == WgrI_Room) ? room_desc : (info->kind == WgrI_Spell) ? power_desc :
+            (info->kind == WgrI_Trap) ? trap_desc : door_desc;
+        const long id = get_id(desc, info->name);
+        if (id <= 0)
+            continue;
+        int rtyp;
+        switch (info->kind)
+        {
+        case WgrI_Room:
+            if ((dungeon->room_buildable[id] & 1) != 0)
+                continue;
+            rtyp = RsCat_Room;
+            break;
+        case WgrI_Spell:
+            if (dungeon->magic_level[id] > 0)
+                continue;
+            rtyp = RsCat_Power;
+            break;
+        case WgrI_Trap:
+            if ((dungeon->mnfct_info.trap_build_flags[id] & MnfBldF_Manufacturable) != 0)
+                continue;
+            rtyp = RsCat_Trap;
+            break;
+        default:
+            if ((dungeon->mnfct_info.door_build_flags[id] & MnfBldF_Manufacturable) != 0)
+                continue;
+            rtyp = RsCat_Door;
+            break;
+        }
+        if (!add_research_to_player(plyr_idx, rtyp, id, info->points))
+            break;
+    }
+    dungeon->current_research_idx = get_next_research_item(dungeon);
+}
+
 /** The world's Game Rules (2026-12-10, the Rooms, Spells, Doors & Traps page): what a human keeper starts with beyond the
  *  kit - an item switched off is locked (the kit's too), Unlocked is had from the start, Researched opens its research
  *  (the Library's, or a trap or door the Workshop can make). Endless default leaves the item to the books. */
 static void apply_rule_items(PlayerNumber plyr_idx)
 {
     struct Dungeon *dungeon = get_players_num_dungeon(plyr_idx);
-    if (dungeon_invalid(dungeon) || !world_player_is_human(plyr_idx))
+    if (dungeon_invalid(dungeon) || (!world_player_is_human(plyr_idx) && !dm_match_active()))
         return;
     int off = 0, had = 0, open = 0;
     for (int k = 0; k < world_game_rules_item_count(); k++)
@@ -606,7 +665,9 @@ static void apply_rule_items(PlayerNumber plyr_idx)
             off++;
             continue;
         }
-        switch (world_rules_item_how(k))
+        // Classic enables manufacture without a Library project or a free crate.
+        const TbBool workshop = it->kind == WgrI_Door || it->kind == WgrI_Trap;
+        switch (workshop && dm_classic_active() ? WgrH_Researched : world_rules_item_how(k))
         {
         case WgrH_Unlocked:
             switch (it->kind)
@@ -627,8 +688,18 @@ static void apply_rule_items(PlayerNumber plyr_idx)
             {
             case WgrI_Room: if ((dungeon->room_buildable[id] & 1) == 0) dungeon->room_resrchable[id] = 1; break;
             case WgrI_Spell: if (dungeon->magic_level[id] == 0) dungeon->magic_resrchable[id] = 1; break;
-            case WgrI_Trap: set_trap_buildable_and_add_to_amount(plyr_idx, id, 1, 0); break;
-            case WgrI_Door: set_door_buildable_and_add_to_amount(plyr_idx, id, 1, 0); break;
+            case WgrI_Trap:
+                if (dm_endless_active())
+                    dungeon->mnfct_info.trap_build_flags[id] &= ~MnfBldF_Manufacturable;
+                else
+                    set_trap_buildable_and_add_to_amount(plyr_idx, id, 1, 0);
+                break;
+            case WgrI_Door:
+                if (dm_endless_active())
+                    dungeon->mnfct_info.door_build_flags[id] &= ~MnfBldF_Manufacturable;
+                else
+                    set_door_buildable_and_add_to_amount(plyr_idx, id, 1, 0);
+                break;
             }
             open++;
             break;
@@ -639,6 +710,20 @@ static void apply_rule_items(PlayerNumber plyr_idx)
     if (off + had + open > 0)
         SYNCLOG("World progress: the world's Game Rules give player %d %d items, open %d to research, switch %d off",
             (int)plyr_idx, had, open, off);
+    if (dm_endless_active())
+        dm_build_research_list(plyr_idx, dungeon);
+    else if (dm_classic_active())
+    {
+        // rules.cfg was read before players_extend(). Give later seats the same
+        // definitions, leaving progress and availability local to each dungeon.
+        if (plyr_idx >= STOCK_PLAYERS_COUNT)
+        {
+            const struct Dungeon *defaults = get_dungeon(PLAYER0);
+            dungeon->research_num = defaults->research_num;
+            memcpy(dungeon->research, defaults->research, sizeof(dungeon->research));
+        }
+        dungeon->current_research_idx = get_next_research_item(dungeon);
+    }
 }
 
 static void apply_kit(PlayerNumber plyr_idx)
@@ -759,7 +844,7 @@ const char *world_level_entry_label(const struct WorldLevelEntry *entry)
  * Only the local tooltip and possession HUD need the translated wording. */
 TbBool world_progress_book_tip(const struct Thing *thing, char *out, size_t size)
 {
-    if (!world_mode_active() || !world_progress_is_book(thing))
+    if (dm_match_active() || !world_mode_active() || !world_progress_is_book(thing))
         return false;
     const int kind = thing->custom_box.box_kind;
     const int r = wrl_of_levelup_kind(kind);
@@ -855,8 +940,8 @@ static void update_portal_creatures(PlayerNumber p, TbBool init)
             /* Green books first drop in Circle 1, red in Circle 3. */
             const int gate = world_undead_gate(i);
             if (model > 0 && model < game.conf.crtr_conf.model_count)
-                d->creature_allowed[model] = world_rules_item_on(rule) &&
-                    (circle >= gate || world_rules_item_how(rule) == WgrH_Unlocked);
+                d->creature_allowed[model] = world_recruit_on(i) &&
+                    (dm_match_active() || circle >= gate || world_rules_item_how(rule) == WgrH_Unlocked);
         }
         return;
     }
@@ -874,6 +959,8 @@ static void update_portal_creatures(PlayerNumber p, TbBool init)
                 d->creature_allowed[model] = world_rules_item_on(k);
         }
     }
+    if (dm_match_active())
+        return; /* Deathmatch has no Circles: every selected creature stays allowed */
     const int circle = world_circles_breached(p);
     for (int k = 0; k < WPR_PORTAL_CREATURES; k++)
     {
@@ -889,7 +976,7 @@ static void update_portal_creatures(PlayerNumber p, TbBool init)
 
 TbBool world_progress_growth_waits(const struct Thing *thing)
 {
-    if (!world_progress_active() || !world_player_is_human(thing->owner) ||
+    if (dm_match_active() || !world_progress_books_active() || !world_player_is_human(thing->owner) ||
         world_circles_breached(thing->owner) >= wpr_portal_creatures[1].circle)
         return false;
     const struct CreatureModelConfig *crconf = creature_stats_get_from_thing(thing);
@@ -900,7 +987,7 @@ TbBool world_progress_growth_waits(const struct Thing *thing)
 /* books in the world */
 int world_progress_books_of(const struct WgStructRef *ref, uint64_t world_seed, TbBool guaranteed, uint8_t *box_kind)
 {
-    if ((wpr_mode <= 0) || (ref == NULL))
+    if (!world_progress_books_active() || (ref == NULL))
         return 0;
     const uint64_t h = wpr_mix(world_seed ^ wpr_mix(((uint64_t)(uint32_t)ref->origin_x << 32) ^ (uint32_t)ref->origin_y ^
         ((uint64_t)ref->id.type << 61)));
@@ -935,7 +1022,7 @@ static struct Thing *make_book(ThingModel model, const struct Coord3d *pos, Play
 
 static void drop_books(MapSubtlCoord stl_x, MapSubtlCoord stl_y, int circle, int biome, int count, int forced_grade, PlayerNumber target)
 {
-    if (!world_progress_active())
+    if (dm_match_active() || !world_progress_books_active())
         return;
     static const int dx[] = {0, 1, -1, 0, 0}, dy[] = {0, 0, 0, 1, -1};
     for (int i = 0; i < count; i++)
@@ -968,7 +1055,7 @@ void world_progress_raid(PlayerNumber plyr_idx, long day, int raid_idx, int circ
     /* every raid carries a book (the user, 2026-11-20: raids bring fewer heroes now; it was the first raid of each
        day only, from day 1 - 2026-11-11 - and before that from day 2, one time in two) */
     (void)world_seed;
-    if (!world_progress_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT))
+    if (dm_match_active() || !world_progress_books_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT))
         return;
     wpr_players[plyr_idx].raid_pending++;
     wpr_players[plyr_idx].raid_circle = (uint8_t)circle;
@@ -985,7 +1072,7 @@ void world_progress_raid_over(PlayerNumber plyr_idx)
 
 void world_progress_creature_died(struct Thing *creatng)
 {
-    if (!world_progress_active() || !world_raid_hero(creatng))
+    if (dm_match_active() || !world_progress_books_active() || !world_raid_hero(creatng))
         return;
     const struct CreatureControl *cctrl = creature_control_get_from_thing(creatng);
     if (creature_control_invalid(cctrl))
@@ -1626,6 +1713,7 @@ TbBool world_gold_capped(PlayerNumber p)
 
 TbBool world_leveling_on(PlayerNumber p, int where)
 {
+    if (dm_classic_active()) return false;
     if ((p < 0) || (p >= PLAYERS_MAX) || (where < 0) || (where > 1))
         return true;
     return (game.world_level_off[p] & (1u << where)) == 0;
@@ -1677,6 +1765,7 @@ static void wrl_time_turn(void)
 /** Whose rooms and spells level by time: human keepers and computer keepers alike (the same rules, 2026-11-23). */
 static TbBool wrl_levels_for(PlayerNumber p)
 {
+    if (dm_classic_active()) return false;
     if ((p < 0) || (p >= PLAYERS_COUNT) || (p >= PLAYERS_MAX) || (p == PLAYER_GOOD) || (p == game.neutral_player_num))
         return false;
     return world_player_is_human(p) || player_is_keeper(p);
@@ -1687,7 +1776,7 @@ static TbBool wrl_levels_for(PlayerNumber p)
  *  since they met); never above the entry's top, never lowered. How many entries were raised. */
 int world_progress_keeper_raise(PlayerNumber c, PlayerNumber h, int all_levels, int grow_levels)
 {
-    if (!world_progress_active() || !wrl_levels_for(c) || world_player_is_human(c))
+    if (!world_progress_books_active() || !wrl_levels_for(c) || world_player_is_human(c))
         return 0;
     int raised = 0;
     for (int r = 0; r < WRL_ROOMS; r++)
@@ -1737,6 +1826,12 @@ int world_level_focus(PlayerNumber p)
 {
     if (!world_mode_active() || (p < 0) || (p >= PLAYERS_COUNT) || (p >= PLAYERS_MAX))
         return -1;
+    if (dm_match_active())
+    {
+        const struct Dungeon *d = get_players_num_dungeon(p);
+        if (!dungeon_invalid(d) && get_next_research_item(d) >= 0)
+            return -1; /* Every librarian works on unlocks before any XP or upgrade fees. */
+    }
     if (!world_leveling_on(p, 0))
         return -1; /* (upgrading switched off in the window: the researchers ignore the leveling job, 2026-12-05) */
     const int chosen = (int)game.world_room_researching[p] - 1;
@@ -1791,6 +1886,19 @@ int world_trapdoor_level(PlayerNumber p, ThingClass cls, ThingModel model)
 
 void world_level_focus_packet(PlayerNumber p, int r)
 {
+    if (dm_classic_active()) return;
+    if (r >= WRL_DM_RESEARCH)
+    {
+        if (!dm_match_active() || !wrl_levels_for(p))
+            return;
+        struct Dungeon *d = get_players_num_dungeon(p);
+        const int index = r - WRL_DM_RESEARCH;
+        if (dungeon_invalid(d) || index >= d->research_num || index >= DUNGEON_RESEARCH_COUNT ||
+            !research_needed(&d->research[index], d) || !world_dm_research_info(&d->research[index]))
+            return;
+        dm_prioritize_research(d, index);
+        return;
+    }
     if (world_mode_active() && (p >= 0) && (p < PLAYERS_COUNT) && (p < PLAYERS_MAX) && (r >= WRL_LEVEL_SWITCH) &&
         (r < WRL_LEVEL_SWITCH + 4))
     {
@@ -1826,6 +1934,65 @@ static const int wrl_window_spells[] = {4, 5, 6, 7, 8, 9, 10};
 /* the Workshop's (2026-12-01, the user: "Poison Gas, Lightning, Alarm Trap and Word of Power"), then the doors */
 static const int wrl_window_traps[] = {17, 18, 21, 19};
 static const int wrl_window_doors[] = {22, 23, 24, 25, 26};
+
+TbBool world_dm_research_is_paid(PlayerNumber plyr_idx)
+{
+    if (!dm_endless_active())
+        return true;
+    const struct Dungeon *dungeon = get_players_num_dungeon(plyr_idx);
+    if (dungeon_invalid(dungeon) || (dungeon->current_research_idx < 0))
+        return false;
+    return dungeon->dm_research_paid == (dungeon->current_research_idx + 1);
+}
+
+const struct DmResearchInfo *world_dm_research_info(const struct ResearchVal *rv)
+{
+    int kind;
+    const char *code;
+    switch (rv->rtyp)
+    {
+    case RsCat_Room: kind = WgrI_Room; code = room_code_name((RoomKind)rv->rkind); break;
+    case RsCat_Power: kind = WgrI_Spell; code = power_code_name((PowerKind)rv->rkind); break;
+    case RsCat_Trap: kind = WgrI_Trap; code = trap_code_name((ThingModel)rv->rkind); break;
+    case RsCat_Door: kind = WgrI_Door; code = door_code_name((ThingModel)rv->rkind); break;
+    default: return NULL;
+    }
+    return dm_research_for(kind, code);
+}
+
+TbBool world_dm_research_pay(PlayerNumber plyr_idx)
+{
+    if (!dm_endless_active())
+        return true;
+    struct Dungeon *dungeon = get_players_num_dungeon(plyr_idx);
+    if (dungeon_invalid(dungeon) || (dungeon->current_research_idx < 0))
+        return false;
+    if (dungeon->dm_research_paid == (dungeon->current_research_idx + 1))
+        return true;
+    const struct ResearchVal *rv = get_players_current_research_val(plyr_idx);
+    if (rv == NULL)
+        return false;
+    const struct DmResearchInfo *info = world_dm_research_info(rv);
+    if (!info)
+        return false;
+    const int cost = info->gold;
+    if ((cost > 0) && ((long)dungeon->total_money_owned < cost))
+    {
+        dungeon->research_progress = 0;
+        return false;
+    }
+    if (cost > 0)
+    {
+        if (take_money_from_dungeon(plyr_idx, cost, 1) < 0)
+        {
+            dungeon->research_progress = 0;
+            return false;
+        }
+        SYNCLOG("Deathmatch: player %d pays %d gold to start researching %s", (int)plyr_idx, cost, info->name);
+    }
+    dungeon->dm_research_paid = dungeon->current_research_idx + 1;
+    return true;
+}
 
 int world_level_entries(PlayerNumber p, int which, struct WorldLevelEntry *out, int max_entries)
 {
@@ -1978,6 +2145,8 @@ int world_level_entry_lines(PlayerNumber p, int r, char (*lines)[WORLD_LEVEL_LIN
 
 int world_creature_level_cap(PlayerNumber p)
 {
+    /* Classic has no Training Room upgrades. Use the stock ten levels. */
+    if (dm_classic_active()) return CREATURE_MAX_LEVEL;
     if (!world_mode_active() || (p < 0) || (p >= PLAYERS_COUNT) || (p >= PLAYERS_MAX))
         return CREATURE_MAX_LEVEL_LIMIT;
     return world_pentagram_level_cap(p, min(CREATURE_MAX_LEVEL_LIMIT, 5 * max(1, wrl_level(p, WRL_TRAINING_ENTRY)))); /* (Legion) */
@@ -1986,7 +2155,7 @@ int world_creature_level_cap(PlayerNumber p)
 int world_room_bonus(PlayerNumber plyr_idx, enum WorldRoomBonus what)
 {
     static const int room_of[WRB_COUNT] = {0, 1, 1, 3, 2, 11, 12, 13, 14, 16, 15};
-    if (!world_mode_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX) ||
+    if (!world_uses_endless_rules() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX) ||
         ((int)what < 0) || ((int)what >= WRB_COUNT))
         return 0;
     if (what == WRB_TrainingXp)
@@ -1996,7 +2165,7 @@ int world_room_bonus(PlayerNumber plyr_idx, enum WorldRoomBonus what)
 
 int world_trap_level(PlayerNumber plyr_idx, int trap_kind)
 {
-    if (!world_mode_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX))
+    if (!world_uses_endless_rules() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX))
         return 1;
     const int r = wrl_of_trap(trap_kind);
     return (r >= 0) ? wrl_level(plyr_idx, r) : 1;
@@ -2018,7 +2187,7 @@ int world_trap_bonus(PlayerNumber plyr_idx, int trap_kind, enum WorldTrapBonus w
 
 HitPoints world_door_level_health(PlayerNumber plyr_idx, int door_kind, HitPoints base)
 {
-    if (!world_mode_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX))
+    if (!world_uses_endless_rules() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX))
         return base;
     const int r = wrl_of_door(door_kind);
     if (r < 0)
@@ -2040,7 +2209,7 @@ int world_alarm_reach_at(int level)
 
 int world_alarm_reach_percent(PlayerNumber plyr_idx)
 {
-    if (!world_mode_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX))
+    if (!world_uses_endless_rules() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX))
         return 0;
     return world_alarm_reach_at(wrl_level(plyr_idx, WRL_ALARM_ENTRY));
 }
@@ -2050,7 +2219,7 @@ static struct { ThingIndex idx; GameTurn made, until; PlayerNumber owner; } wta_
 
 void world_trap_alarm_caught(const struct Thing *traptng, struct Thing *creatng)
 {
-    if (!world_mode_active() || netstate_is_client() || !thing_exists(traptng) || !thing_is_creature(creatng) || /* mp: server */
+    if (!world_uses_endless_rules() || netstate_is_client() || !thing_exists(traptng) || !thing_is_creature(creatng) || /* mp: server */
         (wrl_ids[WRL_ALARM_ENTRY] <= 0) || (traptng->model != wrl_ids[WRL_ALARM_ENTRY]))
         return;
     const PlayerNumber p = traptng->owner;
@@ -2118,7 +2287,7 @@ static void wta_turn(void)
 /** The keeper's bar for a room, spell or trap (for the panel): false when it has no levels or is at its top. */
 TbBool world_amenity_bar(PlayerNumber plyr_idx, int kind_class, int kind, int *xp, int *need)
 {
-    if (!world_mode_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX))
+    if (!world_uses_endless_rules() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX))
         return false;
     const int r = (kind_class == 0) ? wrl_of_kind(kind) : (kind_class == 1) ? wrl_of_power(kind) : wrl_of_trap(kind);
     if ((r < 0) || !wrl_owned(plyr_idx, r) || (wrl_level(plyr_idx, r) >= wrl_top_of(r)))
@@ -2247,7 +2416,7 @@ static int book_circle(struct Thing *thing)
 
 void world_progress_book_thawed(struct Thing *thing)
 {
-    if (thing_exists(thing) && (thing->class_id == TCls_Object) && (book_model > 0) && (thing->model == book_model) &&
+    if (!dm_match_active() && thing_exists(thing) && (thing->class_id == TCls_Object) && (book_model > 0) && (thing->model == book_model) &&
         (thing->custom_box.box_circle == 0 || thing->custom_box.box_circle > 9))
     {
         const int circle = book_circle(thing);
@@ -2271,7 +2440,7 @@ TbBool world_trap_level_manufacture(PlayerNumber p)
 
 static TbBool level_badge(PlayerNumber plyr_idx, int r, int *number, TbBool *reached)
 {
-    if (!world_mode_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX) || (r < 0))
+    if (!world_uses_endless_rules() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX) || (r < 0))
         return false;
     const int level = wrl_level(plyr_idx, r);
     if (level >= 2)
@@ -2301,7 +2470,7 @@ TbBool world_trap_level_badge(PlayerNumber plyr_idx, int trkind, int *number, Tb
 int world_power_bonus(PlayerNumber plyr_idx, enum WorldPowerBonus what)
 {
     static const int entry_of[WPB_COUNT] = {4, 5, 6, 7, 8, 9, 10, 10};
-    if (!world_mode_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX) ||
+    if (!world_uses_endless_rules() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX) ||
         ((int)what < 0) || ((int)what >= WPB_COUNT))
         return 0;
     return world_pentagram_power_bonus(plyr_idx, (int)what,
@@ -2310,7 +2479,7 @@ int world_power_bonus(PlayerNumber plyr_idx, enum WorldPowerBonus what)
 
 long world_lightning_level_permille(PlayerNumber plyr_idx)
 {
-    if (!world_mode_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX))
+    if (!world_uses_endless_rules() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX))
         return 1000;
     return wpl_mult(wrl_level(plyr_idx, 9)); /* (entry 9: Lightning Strike, as world_power_bonus's) */
 }
@@ -2368,7 +2537,7 @@ TbBool world_room_level_research(PlayerNumber p)
         !wrl_levels_for(p))
         return false;
     struct Dungeon *dungeon = get_players_num_dungeon(p);
-    if (dungeon_invalid(dungeon) || (dungeon->research_num <= 0))
+    if (dungeon_invalid(dungeon) || (!dm_match_active() && dungeon->research_num <= 0))
         return false;
     const struct ResearchVal *rsrchval = get_players_current_research_val(p);
     if (((rsrchval != NULL) && research_needed(rsrchval, dungeon)) || (get_next_research_item(dungeon) >= 0))
@@ -2530,7 +2699,7 @@ static void unlock_item(PlayerNumber plyr_idx, int i, const struct Coord3d *wher
 
 void world_progress_drop_outpost_book(MapSubtlCoord stl_x, MapSubtlCoord stl_y)
 {
-    if (!world_progress_active() || (book_model <= 0))
+    if (dm_match_active() || !world_progress_books_active() || (book_model <= 0))
     {
         SYNCLOG("World progress: off, so the outpost's heart drops no spellbook");
         return;
@@ -2558,14 +2727,14 @@ static TbBool box_stacks(const struct Thing *thing)
 
 int world_progress_box_power(const struct Thing *thing)
 {
-    if (!world_mode_active() || !box_stacks(thing))
+    if (!world_endless_active() || !box_stacks(thing))
         return 1;
     return 1 + min((int)thing->custom_box.box_kind, WORLD_BOX_MAX_UPGRADES);
 }
 
 void world_progress_box_shelved(struct Thing *thing, struct Room *room)
 {
-    if (!world_mode_active() || !box_stacks(thing) || room_is_invalid(room))
+    if (!world_endless_active() || !box_stacks(thing) || room_is_invalid(room))
         return;
     const PlayerNumber owner = thing->owner;
     /* the box to fuse with: the same kind, the same keeper's, lying in one of their Libraries, not full; the
@@ -2688,13 +2857,22 @@ int world_assist_offers(PlayerNumber p, struct AssistBook *books)
 TbBool world_assist_research_book(PlayerNumber p, const struct Thing *t)
 {
     (void)p;
-    return world_progress_active() && world_progress_is_book(t) && t->model == book_model &&
+    return world_progress_books_active() && world_progress_is_book(t) && t->model == book_model &&
         t->custom_box.box_kind >= WORLD_BOOK_KIND_FIRST && t->custom_box.box_kind <= WORLD_OUTPOST_BOOK_KIND;
 }
 
 TbBool world_progress_activate(struct Thing *thing, struct PlayerInfo *player)
 {
-    if ((wpr_mode <= 0) || !thing_exists(thing) || (thing->class_id != TCls_Object) || (book_model <= 0) ||
+    if (dm_match_active())
+    {
+        if (thing_exists(thing) && world_progress_is_book(thing))
+        {
+            destroy_book(thing); /* Deathmatch: no books, lore or offers */
+            return true;
+        }
+        return false;
+    }
+    if (!world_progress_books_active() || !thing_exists(thing) || (thing->class_id != TCls_Object) || (book_model <= 0) ||
         ((thing->model != book_model) && (thing->model != lore_model)))
         return false;
     const uint8_t kind = thing->custom_box.box_kind;
@@ -3540,7 +3718,7 @@ static void wimp_test_turn(void);
    books (a level above 1) loses one, as before; its last is kept. */
 TbBool world_progress_keeps_captured_spell(PlayerNumber plyr_idx, PowerKind pwkind)
 {
-    if (!world_mode_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT))
+    if (!world_endless_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT))
         return false;
     const struct Dungeon *dungeon = get_dungeon(plyr_idx);
     if (dungeon_invalid(dungeon) || (pwkind <= 0) || (pwkind >= (PowerKind)(sizeof(dungeon->magic_level) / sizeof(dungeon->magic_level[0]))))
@@ -3554,7 +3732,9 @@ TbBool world_progress_keeps_captured_spell(PlayerNumber plyr_idx, PowerKind pwki
 
 TbBool world_progress_book_teaches(PlayerNumber plyr_idx, PowerKind pwkind)
 {
-    if (!world_progress_active() || !world_player_is_human(plyr_idx))
+    if (dm_endless_active())
+        return false; /* Endless Deathmatch: spell books do not teach spells */
+    if (!world_progress_books_active() || !world_player_is_human(plyr_idx))
         return true;
     const struct Dungeon *dungeon = get_players_num_dungeon(plyr_idx);
     return dungeon_invalid(dungeon) || (dungeon->magic_level[pwkind] > 0);
@@ -3692,7 +3872,9 @@ static void mirror_computer_keepers(void)
 
 void world_progress_keeper_set_up(PlayerNumber plyr_idx)
 {
-    if (world_progress_active())
+    if (dm_match_active())
+        apply_kit(plyr_idx);
+    else if (world_progress_books_active())
         mirror_one(plyr_idx, true);
 }
 
@@ -3799,7 +3981,7 @@ void world_progress_turn(void)
 {
     wimp_test_turn();
     wgc_test_turn();
-    if (world_progress_active() && ((game.play_gameturn % 40) == 11))
+    if (world_progress_books_active() && ((game.play_gameturn % 40) == 11))
         mirror_computer_keepers();
     if (world_mode_active() && ((game.play_gameturn % 64) == 2))
     {
@@ -3811,7 +3993,7 @@ void world_progress_turn(void)
         }
     }
     /* GRL1 can follow the progression block when loading an old save. */
-    if (wpr_restore_creatures && world_progress_active())
+    if (wpr_restore_creatures && world_progress_books_active())
     {
         resolve_ids();
         set_tooltips();
@@ -3852,9 +4034,12 @@ void world_progress_turn(void)
     world_wallbreak_turn(); /* Beetles and raid Tunnellers break fortified walls */
     if (!world_progress_active())
         return;
-    test_books();
-    test_keeper_books();
-    test_read_books();
+    if (world_progress_books_active())
+    {
+        test_books();
+        test_keeper_books();
+        test_read_books();
+    }
     test_room_levels();
     wrl_time_turn(); /* levels by time (2026-11-22) */
     wta_turn(); /* the Alarm Trap's caught intruders (2026-12-01) */
@@ -3862,7 +4047,8 @@ void world_progress_turn(void)
 
 void world_progress_client_turn(void)
 {
-    test_read_books();
+    if (world_progress_books_active())
+        test_read_books();
 }
 
 /******************************************************************************/
@@ -4120,7 +4306,7 @@ void world_player_played_turn(PlayerNumber plyr_idx)
 
 void world_add_player_xp(PlayerNumber plyr_idx, uint32_t xp)
 {
-    if ((plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX))
+    if (!world_endless_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX))
         return;
     const int before = wpl_level_of(wpl_xp[plyr_idx]);
     wpl_xp[plyr_idx] = (wpl_xp[plyr_idx] > UINT32_MAX - xp) ? UINT32_MAX : (wpl_xp[plyr_idx] + xp);
@@ -4137,6 +4323,8 @@ void world_add_player_xp(PlayerNumber plyr_idx, uint32_t xp)
 void world_player_portal_captured(PlayerNumber plyr_idx, int biome)
 {
     if ((plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX) || !world_player_is_human(plyr_idx))
+        return;
+    if (!world_endless_active())
         return;
     /* a player who isn't here captures nothing (their frozen dungeon coming back is not a capture) */
     if (network_is_active() && (get_player_primary_user(get_player(plyr_idx)) < 0))
@@ -4566,6 +4754,8 @@ void world_heart_destroyed(const struct Thing *heartng)
     if (world_player_is_human(victim))
         server_admin_player_event(victim, "%s died: heart destroyed by %s", server_admin_player_name(victim), server_admin_player_name(by));
     /* a keeper's XP: not the heroes' (their creatures, the wild ones) or the neutral player's */
+    if (!world_endless_active())
+        return;
     if ((by < 0) || (by >= PLAYERS_COUNT) || (by == PLAYER_GOOD) || (by == PLAYER_NEUTRAL) || (by == game.neutral_player_num)
         || !player_exists(get_player(by)) || (get_player(by)->victory_state == VicS_LostLevel))
         return;

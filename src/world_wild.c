@@ -41,6 +41,7 @@
 #include "pre_inc.h"
 #include "world_wild.h"
 #include "world_stream.h"
+#include "world_deathmatch.h"
 #include "world_gen.h"
 #include "forest_elf_trap.h"
 #include <math.h>
@@ -207,7 +208,7 @@ static int wild_rand(struct WildRng *r, int n)
 
 TbBool world_wild_creature(const struct Thing *thing)
 {
-    if (!world_mode_active() || (thing->class_id != TCls_Creature) || (thing->owner != PLAYER_GOOD))
+    if (!world_endless_active() || (thing->class_id != TCls_Creature) || (thing->owner != PLAYER_GOOD))
         return false;
     const struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
     return !creature_control_invalid(cctrl) && ((cctrl->party.original_objective == CHeroTsk_DefendSpawn) ||
@@ -975,7 +976,7 @@ void world_wild_raid_dug(MapSubtlCoord stl_x, MapSubtlCoord stl_y)
        the Wild Packs' tunnels"): it falls in like a wild tunnel, by day, once it is nobody's, empty and no raider is
        near (WILD_RAID_KEEP) */
     const MapSlabCoord x = subtile_slab(stl_x), y = subtile_slab(stl_y);
-    if (!world_mode_active() || !wild_open_at(x, y) || (wild_tunnels >= WILD_MAX_TUNNEL))
+    if (!world_endless_active() || !wild_open_at(x, y) || (wild_tunnels >= WILD_MAX_TUNNEL))
         return;
     world_slab_to_world(x, y, &wild_tunnel[wild_tunnels].x, &wild_tunnel[wild_tunnels].y);
     wild_tunnels++;
@@ -2163,7 +2164,7 @@ static void wild_spawn_fire_troll_in_lava(struct WildRng *rng, const struct Wild
 
 void world_wild_turn(void)
 {
-    if (!world_mode_active())
+    if (!world_endless_active() || dm_event_disabled(DmE_Wild))
         return;
     fire_troll_test_turn();
     /* the Beetles' steps and the falling-in of tunnels are spread over the second, a few each fourth turn, so that

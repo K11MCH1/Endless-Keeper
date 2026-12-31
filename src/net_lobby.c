@@ -42,6 +42,8 @@
 #include "net_anticheat.h"
 #include "server_admin.h"
 #include "world_rules.h"
+#include "dm_lobby.h"
+#include "online_host.h"
 #include "post_inc.h"
 /******************************************************************************/
 
@@ -361,6 +363,10 @@ TbError process_login_message(NetUserId source, char *read_pos, const char *end_
     } else if (user->reconnect_token != 0) {
         netsec_server_mark_raw(source, true); /* an endless world started later from a lobby turns it then */
     }
+    if (online_host_enabled() && (!secure_server || !online_host_login(source,user))) {
+        netstate.sp->drop_user(source,NetJoin_Full);
+        return Lb_OK;
+    }
     if (netstate_dedicated() && (source != SERVER_ID)) {
         /* a dedicated server's bans (save/server_bans.txt): the login's token, its name or its address */
         char ip[64] = "";
@@ -372,6 +378,10 @@ TbError process_login_message(NetUserId source, char *read_pos, const char *end_
             return Lb_OK;
         }
         server_admin_log("connect", "%s is connecting from %s", user->name, (ip[0] != '\0') ? ip : "?");
+    }
+    if (dm_room.active && !dm_game_reserved(user->party_key)) {
+        netstate.sp->drop_user(source,NetJoin_Full);
+        return Lb_OK;
     }
     enum NetJoinRejection reason = net_lobby_join_rejection();
     if (network_user_is_spectator(source)) {

@@ -9,6 +9,7 @@
 #include "pre_inc.h"
 #include "world_text.h"
 #include "world_colours.h"
+#include "world_deathmatch.h"
 
 #include <string.h>
 
@@ -39,6 +40,7 @@
 #include "engine_arrays.h"
 #include "world_undead.h"
 #include "world_crowns.h"
+#include "dm_lobby.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -104,20 +106,64 @@ static struct KeeperColour make_colour(int family, int shade)
     return c;
 }
 
+static struct KeeperColour cycle_colour(int order)
+{
+    return make_colour(display_cycle[order % DISPLAY_CYCLE_LEN], order / DISPLAY_CYCLE_LEN);
+}
+
+static struct KeeperColour dm_colour_for(int colour, int shade)
+{
+    static const uint8_t family[DmFamilies] = {COLOUR_RED, COLOUR_BLUE, COLOUR_GREEN,
+        COLOUR_YELLOW, COLOUR_ORANGE, COLOUR_PURPLE, COLOUR_WHITE, COLOUR_BLACK};
+    int base = family[colour % DmFamilies];
+    struct KeeperColour c = make_colour(base,shade);
+    /* White has no brighter tint. Spread its repeats down the grey ramp. */
+    if (base == COLOUR_WHITE && shade > 0) {
+        const int value = 205 - 11*(shade-1);
+        c.rgb[0] = c.rgb[1] = c.rgb[2] = value;
+        c.room = 31 - shade;
+    }
+    return c;
+}
+
+uint8_t dm_seat_palette(int seat, TbBool path)
+{
+    const struct KeeperColour c = dm_colour_for(dm_room.roster.member[seat].colour,dm_shade(seat));
+    return path ? c.path : c.room;
+}
+
+void dm_colour_rgb(int family, int shade, uint8_t rgb[3])
+{
+    const struct KeeperColour c = dm_colour_for(family,shade);
+    memcpy(rgb,c.rgb,sizeof(c.rgb));
+}
+
 static struct KeeperColour keeper_colour(int32_t id)
 {
+    if (id >= 1000 && dm_match_active() && id - 1000 < dm_live_realms() - 1)
+    {
+        int k = id-1000;
+        if (dm_room.active)
+            for (int i = 1; i < dm_room.roster.count; ++i)
+                if (dm_room.roster.member[i].bot && k-- == 0)
+                    return dm_colour_for(dm_room.roster.member[i].colour,dm_shade(i));
+        return cycle_colour(id-1000);
+    }
     if (id >= 1000 && id < 1000 + WORLD_MAX_KEEPERS && crown_family[id-1000])
         return make_colour(crown_family[id-1000],0);
     int order = world_social_team_index(my_player_number, id);
     /* A newly occupied seat can arrive before its first Social update. */
     if (order < 0)
         order = id >= 1000 ? id - 1000 : id - (id > my_player_number);
-    const int family = display_cycle[order % DISPLAY_CYCLE_LEN];
-    return make_colour(family, order / DISPLAY_CYCLE_LEN);
+    return cycle_colour(order);
 }
 
 static struct KeeperColour resolve_colour(PlayerNumber p)
 {
+    if (dm_room.active) {
+        int seat = dm_seat(p);
+        if (seat >= 0) return dm_colour_for(dm_room.roster.member[seat].colour,dm_shade(seat));
+    }
     if (p == my_player_number) return make_colour(COLOUR_RED,0);
     if (p == PLAYER_GOOD) return make_colour(COLOUR_WHITE,0);
     if (p == PLAYER_NEUTRAL || p == game.neutral_player_num) return make_colour(COLOUR_NEUTRAL,0);
@@ -125,7 +171,7 @@ static struct KeeperColour resolve_colour(PlayerNumber p)
     if (crown) return make_colour(crown,0);
     if (undead_keeper(p)) return make_colour(COLOUR_BLACK,0);
     if (test_count && test_order[p])
-        return make_colour(display_cycle[(test_order[p]-1) % DISPLAY_CYCLE_LEN],(test_order[p]-1) / DISPLAY_CYCLE_LEN);
+        return cycle_colour(test_order[p] - 1);
     return keeper_colour(world_player_identity(p));
 }
 

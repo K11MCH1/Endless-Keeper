@@ -39,6 +39,7 @@
 #include "frontmenu_ingame_map.h"
 #include "local_camera.h"
 #include "world_stream.h"
+#include "world_deathmatch.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -142,6 +143,16 @@ void project_point_to_wall_on_angle(const struct Coord3d *pos1, struct Coord3d *
 
 void set_view_position(MapCoord *pos_x, MapCoord *pos_y, MapCoord x, MapCoord y)
 {
+    /* Paged Deathmatch uses only a small, fixed part of the world address space.
+     * Clamp the camera centre even when the client hasn't seen an edge yet. */
+    const struct DmArena *arena = dm_current_arena();
+    MapSlabCoord left, top;
+    if (arena && world_engine_slab_unloaded(DmHome+arena->left,DmHome+arena->top,&left,&top)) {
+        const int slab = STL_PER_SLB * COORD_PER_STL;
+        *pos_x = clamp(x,left*slab,(left+arena->side)*slab-1);
+        *pos_y = clamp(y,top*slab,(top+arena->side)*slab-1);
+        return;
+    }
     *pos_x = clamp(x, 0, game.map_subtiles_x * COORD_PER_STL - 1);
     *pos_y = clamp(y, 0, game.map_subtiles_y * COORD_PER_STL - 1);
 }

@@ -1167,7 +1167,7 @@ static void player_help(int user)
         server_admin_notice(user, "Everyone: !delete dungeon deletes the dungeon you play (it asks first).");
     if (world_mode_active())
         server_admin_notice(user, "Everyone: !sword <name> invites a player to lead the raids on your dungeon.");
-    if (server_roles_user_can(user, RolP_Cheats))
+    if (!game_cheats_locked() && server_roles_user_can(user, RolP_Cheats))
         server_admin_notice(user, "Cheats are allowed for you: the game's ! cheat commands work (Tab completes them).");
     if (!server_roles_user_can(user, RolP_Chat))
         server_admin_notice(user, "Your role can't chat on this server.");

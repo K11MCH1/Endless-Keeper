@@ -420,6 +420,8 @@ SAVE_STRUCT(Dungeon, struct Dungeon,
     SAVE_FIELD(struct Dungeon, backup_heart_idx, SV_U16),
     SAVE_FIELD(struct Dungeon, free_soul_idx, SV_U16),
     SAVE_SUB_ARRAY2(struct Dungeon, hand_rules, HandRule),
+    SAVE_FIELD(struct Dungeon, dm_research_paid, SV_I32),
+    SAVE_FIELD(struct Dungeon, dm_research_priority, SV_I32),
 );
 
 SAVE_STRUCT(HandRule, struct HandRule,

@@ -31,8 +31,13 @@ struct Thing;
 /** ...by this many chunks. */
 #define WORLD_SHIFT_CHUNKS 3
 
-/** True while an endless-world level is being played (after ENDLESS_WORLD was seen). */
+/** True while an endless-world level is being played (after ENDLESS_WORLD was seen). Shared by Endless and DM. */
 TbBool world_mode_active(void);
+/** True only in Endless-mode worlds: false in Deathmatch and outside world mode. Endless-only systems gate on this. */
+TbBool world_endless_active(void);
+/** Gameplay shared by Endless worlds and the Deathmatch Endless ruleset.
+ * Map paging, networking and the Deathmatch roster still use world_mode_active. */
+TbBool world_uses_endless_rules(void);
 /** The next world_save_blob is a resync for other machines: no seats' owners, upgrades or the world's key in it. */
 void world_blob_for_network(TbBool on);
 /** ENDLESS_WORLD script command, at script load: remembers the seed for world_level_start. */
@@ -58,6 +63,8 @@ const char *world_seed_text(void);
  *  autosaves and its name in world_names.txt. The seed for the first world of a seed; "<seed>#<c>" for the next ones
  *  (c one of 2-9, a-z), the same world made again with its own saves. Kept in the save as the seed text. */
 const char *world_key_text(void);
+/** Public world instance identifier. Independent of seating and player identity. */
+uint64_t world_career_id(void);
 /** A key's seed and its copy tag: "4242#2" -> "4242", '2'; a plain seed -> itself, 0. False: no seed in it. */
 TbBool world_key_split(const char *key, char *seed, size_t seed_len, char *copy);
 /** After the level's map files are loaded: generates the first window around the start. */

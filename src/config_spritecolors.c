@@ -145,7 +145,11 @@ static unsigned short get_player_colored_idx(unsigned short base_icon_idx,unsign
 
 short get_player_colored_icon_idx(short base_icon_idx,PlayerNumber plyr_idx)
 {
-    const unsigned char colour = world_display_colour(plyr_idx);
+    return get_colour_icon_idx(base_icon_idx,world_display_colour(plyr_idx));
+}
+
+short get_colour_icon_idx(short base_icon_idx, unsigned char colour)
+{
     return get_player_colored_idx(base_icon_idx,colour + 1,gui_panel_sprites_eq);
 }
 short get_player_colored_pointer_icon_idx(short base_icon_idx,PlayerNumber plyr_idx)

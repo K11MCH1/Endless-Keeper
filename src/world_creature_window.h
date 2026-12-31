@@ -38,6 +38,14 @@ void world_creature_window_turn(void);
 /** The creature the window shows (INVALID_THING: the window is not open). */
 struct Thing;
 struct Thing *world_creature_window_thing(void);
+
+/** Shared text for the DM creature window, query tab and possession HUD. */
+struct DmExperience {
+    char level[24];
+    char detail[32];
+    TbBool capped;
+};
+struct DmExperience dm_experience(const struct Thing *thing);
 void world_creature_rebirth_mouse_test(long t);
 void world_creature_attune_mouse_test(long t);
 void world_creature_help_mouse_test(int topic);

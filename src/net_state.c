@@ -22,6 +22,8 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "net_state.h"
+#include "world_cards.h"
+#include "dm_lobby.h"
 #include "net_playout.h"
 
 #include <string.h>
@@ -58,6 +60,7 @@
 #include "room_data.h"
 #include "replay_rewind.h"
 #include "world_stream.h"
+#include "world_game_menu.h"
 #include "world_pages.h"
 #include "world_net.h"
 #include "keeperfx.hpp"
@@ -2119,7 +2122,7 @@ static void client_send_caps(void)
     const uint32_t timing = !builtin_server_playing() && !network_user_is_spectator(netstate.my_id)
         ? NS_CAP_TIMING : 0;
     const uint32_t caps = timing | (zstd ? (NS_CAP_ZSTD1 | NS_CAP_KFZ1) : 0u) | (kscm ? NS_CAP_KFM1 : 0u) |
-        ((getenv("KFX_NET_NODUAL") != NULL) ? 0u : NS_CAP_DUAL1) | NS_CAP_ROLES1 |
+        ((getenv("KFX_NET_NODUAL") != NULL) ? 0u : NS_CAP_DUAL1) | NS_CAP_ROLES1 | NETSTATE_CAP_PROFILE |
         ((getenv("KFX_NET_OLDLAYOUT") != NULL) ? 0u : NS_CAP_LAYOUT2) | /* test hook: as an older client says */
         ((getenv("KFX_NET_NORUNS") != NULL) ? 0u : NS_CAP_RUNS1);
     /* and the size of what the stream copies (audit 2026-11-28): a client of another release, whose struct Game is
@@ -3956,11 +3959,13 @@ void netstate_server_after_turn(void)
             if (user_present(u))
                 seated++;
         const PlayerNumber *seats = NULL;
-        wnet_server_tick(seated, world_seat_players(&seats));
+        if (dm_room.active) dm_advertise();
+        else wnet_server_tick(seated, world_seat_players(&seats));
         wnet_hub_poll();
     }
     const int64_t t0 = get_time_tick_ns();
     const NetUserMask clients = client_mask();
+    world_cards_server(clients);
     fog_refresh_pages();
     {
         /* diagnostics (2026-11-08, cameras jumping on far dig orders): a player's camera that moved more than 16
@@ -4052,9 +4057,11 @@ void netstate_server_after_turn(void)
         {
             if (numask_count(keyframe_wanted) == 0)
                 return;
-            if (game.lion_scene) {
-                /* No new turn until the fade ends. Only service the joiners:
-                   making a fresh keyframe for all viewers would reset the shot. */
+            if (game.lion_scene || dm_room.loading) {
+                /* With the simulation held, service only the joiners. A second
+                   keyframe for every seated player would reset the shot and
+                   prevent a large lobby draining its queue of first keyframes.
+                 */
                 for (NetUserId u=0;u<MAX_NET_CONNECTIONS;u++)
                     if (numask_has(keyframe_wanted,u)) kf_caps_wait[u]=game.play_gameturn;
             } else keyframe_wanted = clients;
@@ -4252,6 +4259,7 @@ void netstate_server_user_reset(NetUserId user)
 {
     if ((user <= SERVER_ID) || (user >= MAX_NET_USERS))
         return;
+    world_cards_forget(user);
     next_input_seq[user] = 0;
     memset(&last_input[user], 0, sizeof(last_input[user]));
     idle_turns[user] = 0;
@@ -5847,7 +5855,7 @@ void netstate_client_note_stall(void)
         paused_at = now; /* (a paused server sends no turns: B2; nor is it late just after its pause) */
     if (!client_has_keyframe || (client_last_turn_ms == 0) || flag_is_set(game.operation_flags, GOF_Paused))
         return;
-    if ((now - client_last_turn_ms < 3000) || (now - paused_at < 3000) || (now - shown < 2000))
+    if (dm_result_visible() || (now - client_last_turn_ms < 3000) || (now - paused_at < 3000) || (now - shown < 2000))
         return;
     shown = now;
     show_onscreen_msg(2 * turns_per_second, "%s", world_text("Waiting for the server..."));
@@ -5862,6 +5870,7 @@ void netstate_client_send_input(void)
     if (!client_has_keyframe)
         return;
     struct Packet *pckt = get_local_packet();
+    world_cards_client();
     pckt->turn = ++input_seq;
     pckt->checksum = input_team_session(netstate.my_id);
     world_hand_predict_input(pckt); /* the Hand picks up and drops at once on this screen (world_hand_predict.c) */
@@ -6227,6 +6236,7 @@ static void simcheck_cc_apply_compare(NetUserId c, const uint8_t *from, const ui
 /******************************************************************************/
 void netstate_level_start(void)
 {
+    world_cards_reset();
     client_last_input_valid = false;
     applied_input = last_service = service_gap = server_retries = 0;
     memset(&playback, 0, sizeof(playback));
@@ -6271,6 +6281,7 @@ void netstate_level_start(void)
 
 void netstate_level_end(void)
 {
+    world_cards_reset();
     shared_plan_ready = false;
     free(mem_entry);
     mem_entry = NULL;
@@ -6298,7 +6309,7 @@ void netstate_level_end(void)
     order_known = false;
     order_next = 0;
     kf_stop_all();
-    wnet_server_end();
+    if (!dm_room.host) wnet_server_end();
     wnet_hub_stop();
     free(excl_save);
     excl_save = NULL;

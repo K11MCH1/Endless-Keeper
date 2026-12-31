@@ -425,7 +425,7 @@ static struct WcMem *wc_memory(PlayerNumber p, const struct Thing *t, TbBool mak
 
 void world_captives_think(struct Computer2 *comp, PlayerNumber p, TbBool threatened, TbBool may_heal, long spare_gold)
 {
-    if (!world_mode_active() || (p < 0) || (p >= PLAYERS_MAX) || computer_player_invalid(comp))
+    if (!world_endless_active() || (p < 0) || (p >= PLAYERS_MAX) || computer_player_invalid(comp))
         return;
     struct Dungeon *dungeon = comp->dungeon;
     if (dungeon_invalid(dungeon))
@@ -640,7 +640,7 @@ void world_captives_test_turn(void)
         const char *v = getenv("KFX_WORLD_CAPTEST");
         at = (v != NULL) ? atol(v) : -1;
     }
-    if ((at < 0) || !world_mode_active())
+    if ((at < 0) || !world_endless_active())
         return;
     if (first == 0)
         first = game.play_gameturn;
@@ -778,7 +778,7 @@ void world_captives_test_turn(void)
 
 TbBool world_captives_owned(PlayerNumber p)
 {
-    if ((p < 0) || (p >= PLAYERS_MAX) || !world_mode_active() || (wc_last[p] == 0))
+    if ((p < 0) || (p >= PLAYERS_MAX) || !world_endless_active() || (wc_last[p] == 0))
         return false;
     return (game.play_gameturn >= wc_last[p]) && ((GameTurnDelta)(game.play_gameturn - wc_last[p]) < WC_OWNED_TURNS);
 }

@@ -78,6 +78,8 @@ enum DungeonResearchCategory {
     RsCat_Power       = 1,
     RsCat_Room        = 2,
     RsCat_Creature    = 3,
+    RsCat_Trap        = 4, /* Deathmatch: a trap opened by the Library, made by the Workshop */
+    RsCat_Door        = 5, /* Deathmatch: a door opened by the Library, made by the Workshop */
 };
 
 enum DungeonManufactureBuildFlags {
@@ -221,6 +223,8 @@ struct Dungeon {
     int32_t score;
     struct ResearchVal research[DUNGEON_RESEARCH_COUNT];
     int current_research_idx;
+    int32_t dm_research_priority; /* One-based next choice, zero for automatic order. */
+    int32_t dm_research_paid; /* Deathmatch: 1 + current_research_idx whose gold cost is paid, 0 none */
     unsigned short research_num;
     /** How many creatures are force-enabled for each kind.
      * Force-enabled creature can come from portal without additional conditions,

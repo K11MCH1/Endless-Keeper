@@ -66,6 +66,10 @@ TbBool world_undead_player(PlayerNumber p);
 TbBool world_any_undead_player(void);
 void world_set_player_faction(PlayerNumber p, int faction);
 int world_undead_rule(int recruit);
+/* Only Deathmatch interprets the high bit of the corresponding creature byte.
+ * A clear bit allows recruitment, including in existing Deathmatch drafts. */
+enum { DmRecruitOff = 128, DmGhost = Ur_Count, DmReaper };
+TbBool world_recruit_on(int recruit);
 void world_game_rules_faction(int faction);
 TbBool world_game_rules_default_options(const struct WorldGameRules *r);
 enum WgrNumber { WgrN_CreatureCap = 0, WgrN_PerPortal };

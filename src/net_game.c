@@ -71,6 +71,9 @@
 #include "world_misdeeds.h"
 #include "builtin_server.h"
 #include "world_rules.h"
+#include "dm_lobby.h"
+#include "online_host.h"
+#include "dm_report.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -263,8 +266,17 @@ void apply_user_start_tendencies(NetUserId user)
     }
 }
 
+/* Lock the entire match, including the interval before a joining player
+ * has the live rules. Do not rewrite preferences for the next game. */
+TbBool game_cheats_locked(void)
+{
+    return online_host_enabled() || dm_room.active || dm_match_active();
+}
+
 TbBool user_cheats_allowed(NetUserId user)
 {
+    if (game_cheats_locked())
+        return false;
     if (get_user_state(SERVER_ID)->prefs[UPref_Cheats] == 0)
         return false;
     if ((game.game_kind == GKind_MultiGame) || !user_present(user))
@@ -277,6 +289,7 @@ TbBool computer_assistant_allowed(void)
     /* Endless Keeper: off in endless worlds from 2026-11-15 (the user: "Disable the assist toggle"; it stalled there and a
        dungeon made while the world ran had no computer keeper behind it), allowed again since its overhaul 2026-12-01
        (world_keeper_ai.c kai_assist_think; packets.c sets a computer keeper up for a seat that has none) */
+    if (dm_match_active()) return dm_general_on(NULL,DmAllowAssist);
     return get_user_state(SERVER_ID)->prefs[UPref_ComputerAssistantDisabled] == 0;
 }
 
@@ -728,6 +741,15 @@ static void stop_network_game_and_quit_to_main_menu(void)
     quit_game = 1;
 }
 
+void network_dm_finish(void)
+{
+    if (network_is_active()) stop_network_game_and_quit_to_main_menu();
+    else {
+        world_rules_leave();
+        quit_game = 1;
+    }
+}
+
 static void stop_network_game_and_continue_locally(void)
 {
     struct PlayerInfo *survivor;
@@ -1069,12 +1091,38 @@ void process_disconnected_network_players(void)
     stop_network_game_and_continue_locally();
 }
 
+/* Restore the last complete Deathmatch checkpoint as the new local simulation. */
+TbBool network_dm_promote(int player, const char *data, size_t len)
+{
+    if (player != my_player_number || !netstate_is_client()) return false; /* mp: net */
+    if (world_paged) nav_client_leaving();
+    stop_network_game_state();
+    if (!apply_recorded_resync(data,len)) return false;
+    my_player_number = game.local_plyr_idx = player;
+    NetUserId local = get_player_primary_user(get_player(player));
+    if (local < 0) return false;
+    remap_user_to_solo(get_my_player(),local);
+    network_after_save_loaded();
+    game.game_kind = GKind_LocalGame;
+    return my_player_number == player && world_paged && world_mode_active();
+}
+
 /** A thin client whose server is gone (the host closed the world, or it stopped answering): back to the menu with a
  *  message. It can't play on alone as a lockstep client does: it never simulated the world. */
 TbBool network_thin_client_server_gone(void)
 {
     if (!network_is_active() || network_is_host() || (netstate.users[SERVER_ID].progress != USER_UNUSED))
         return false;
+    if (dm_room.active && !dm_room.loading && net_join_rejection == NetJoin_Accepted) {
+        /* A host can be back in the lobby while this guest reads the report. */
+        if (dm_report.finished || dm_match_result() >= DmO_Won) return false;
+        if (dm_take_over()) return true;
+        world_menu_return_to_list(NULL);
+        turn_off_all_menus();
+        free_swipe_graphic();
+        stop_network_game_and_quit_to_main_menu();
+        return true;
+    }
     const TbBool timed_out = netstate.users_timed_out[SERVER_ID];
     SYNCLOG("Thin client: the server is gone (%s)", timed_out ? "it stopped answering" : "it closed the connection");
     /* !delete dungeon: the server drops the player once the dungeon is gone (its words may come after the drop) */
@@ -1285,6 +1333,7 @@ TbBool network_open_running_game(void)
         struct PlayerInfo *host = get_my_player();
         snprintf(host->player_name, sizeof(host->player_name), "%s", net_player_name);
     }
+    if (dm_room.active || online_host_enabled()) return true; /* The lobby or coordinator owns discovery. */
     world_list_open();
     {
         /* (the words a built-in server's Online gives, builtin_server.c: the same on a phone, which opens its own) */
@@ -1301,6 +1350,7 @@ TbBool network_open_running_game(void)
 /** The world list: a dedicated server keeps one (the hub) unless -nohub; every open world registers. */
 static void world_list_open(void)
 {
+    if (online_host_enabled()) return;
     if (builtin_server_child())
     {
         /* single player's built-in server: on no list; its game joins it (builtin_server.c) */

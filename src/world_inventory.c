@@ -197,7 +197,7 @@ void world_inventory_list_scroll(int rows)
 
 void world_inventory_show(void)
 {
-    if (!world_mode_active() || netstate_dedicated() || (iv_gems() == NULL))
+    if (!world_endless_active() || netstate_dedicated() || (iv_gems() == NULL))
         return;
     /* one window in the middle of the view at a time */
     if (world_level_window_open())
@@ -221,7 +221,7 @@ void world_inventory_show(void)
 
 void world_inventory_pick(const struct Thing *creatng, int cslot)
 {
-    if (!world_mode_active() || netstate_dedicated() || (iv_gems() == NULL) || (creatng == NULL) ||
+    if (!world_endless_active() || netstate_dedicated() || (iv_gems() == NULL) || (creatng == NULL) ||
         (creatng->class_id != TCls_Creature) || (cslot < 0) || (cslot >= WKS_WORN_SLOTS))
         return;
     if (world_level_window_open())
@@ -1285,7 +1285,7 @@ void world_inventory_draw(void)
             (iv_pick_slot >= world_keepsake_creature_slots(shown));
     } else
         gone = menu_is_active(GMnu_CREATURE_WINDOW);
-    if (!world_mode_active() || netstate_dedicated() || (iv_gems() == NULL) || (get_local_view_type() != PVT_DungeonTop) ||
+    if (!world_endless_active() || netstate_dedicated() || (iv_gems() == NULL) || (get_local_view_type() != PVT_DungeonTop) ||
         world_level_window_open() || world_keeper_panel_open() || gone ||
         world_pentagram_screen_open() || world_social_screen_open())
     {

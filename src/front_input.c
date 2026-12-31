@@ -3663,6 +3663,7 @@ void input(void)
 
     update_mouse();
     update_key_modifiers();
+    if (dm_result_inputs()) return;
     if (world_ping_input()) {
         memset(lbKeyPressed, 0, sizeof(lbKeyPressed));
         return;

@@ -34,6 +34,7 @@
 #include "thing_data.h"
 #include "keeperfx.hpp"
 #include "world_stream.h"
+#include "world_deathmatch.h"
 #include "world_boss.h"
 #include "config.h"
 #include "config_creature.h"
@@ -65,6 +66,7 @@ static TbBool truce_test_value(uint8_t *value)
 
 TbBool world_friendly_fire(void)
 {
+    if (dm_match_active()) return dm_general_on(NULL,DmFriendlyFire);
     return !world_mode_active() || (truce_friendly_fire != 0);
 }
 
@@ -92,7 +94,7 @@ static TbBool truce_covers(const struct Thing *victim, PlayerNumber from, TbBool
     if (!creature && !thing_is_dungeon_heart(victim))
         return false;
     *allied = world_truce_allied(victim->owner, from);
-    return *allied || (creature && world_boss_spares(victim, from));
+    return *allied || (creature && !dm_match_active() && world_boss_spares(victim, from));
 }
 
 /** Test switch KFX_WORLD_TRUCEWATCH=n: every n turns, when something has been held off (or, with friendly fire on,
@@ -198,7 +200,7 @@ void world_truce_turn(void)
         const char *v = getenv("KFX_WORLD_TRUCETEST");
         at = (v != NULL) ? atol(v) : -1;
     }
-    if ((at < 0) || ((long)game.play_gameturn != at) || !world_mode_active())
+    if ((at < 0) || ((long)game.play_gameturn != at) || !world_endless_active())
         return;
     const struct Thing *heart = find_players_dungeon_heart(PLAYER0);
     PlayerNumber k = PLAYER_NONE;

@@ -110,6 +110,7 @@
 
 #include "keeperfx.hpp"
 #include "world_stream.h"
+#include "world_deathmatch.h"
 #include "world_menu.h"
 #include "world_progress.h"
 #include "world_misdeeds.h"
@@ -1355,6 +1356,7 @@ TbBool process_user_global_packet_action(NetUserId user)
       }
       return 0;
   case PckA_SetComputerKind:
+      if (dm_match_active() && !computer_assistant_allowed()) return 0;
       if (pckt->actn_par1 < 1 || pckt->actn_par1 > COMPUTER_ASSIST_TYPES_COUNT)
           return 0;
       set_autopilot_type(plyr_idx, pckt->actn_par1);

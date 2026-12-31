@@ -35,7 +35,7 @@ extern "C" {
 
 static TbBool wps_keeper(PlayerNumber p)
 {
-    return world_mode_active() && (p >= 0) && (p < PLAYERS_MAX) && (p != game.neutral_player_num);
+    return world_endless_active() && (p >= 0) && (p < PLAYERS_MAX) && (p != game.neutral_player_num);
 }
 
 /* while a cast made one level higher by Overchannel pays: the price is the level asked for (set round a cast) */

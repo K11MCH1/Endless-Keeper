@@ -76,7 +76,7 @@ static uint8_t sw_unfog[PLAYERS_MAX];     /* the server: guests leading a raid n
 
 TbBool world_sword_unfogged(PlayerNumber plyr_idx)
 {
-    return world_mode_active() && (plyr_idx >= 0) && (plyr_idx < PLAYERS_MAX) && (sw_unfog[plyr_idx] != 0);
+    return world_endless_active() && (plyr_idx >= 0) && (plyr_idx < PLAYERS_MAX) && (sw_unfog[plyr_idx] != 0);
 }
 
 static PlayerNumber sw_guest(PlayerNumber keeper)
@@ -103,7 +103,7 @@ static TbBool sw_raid_hero_for(const struct Thing *t, PlayerNumber keeper)
 
 TbBool world_sword_may_drive(NetUserId user, const struct Thing *thing)
 {
-    if (!world_mode_active() || !thing_is_creature(thing) || (thing->owner != PLAYER_GOOD))
+    if (!world_endless_active() || !thing_is_creature(thing) || (thing->owner != PLAYER_GOOD))
         return false;
     if (netstate_is_client()) /* mp: D22 */
         return (sw_client_idx != 0) && (thing->index == sw_client_idx) && (thing->creation_turn == sw_client_turn);
@@ -136,7 +136,7 @@ static struct Thing *sw_driving(PlayerNumber guest)
 
 TbBool world_sword_driven(const struct Thing *thing)
 {
-    if (!world_mode_active() || !thing_is_creature(thing) || (thing->owner != PLAYER_GOOD))
+    if (!world_endless_active() || !thing_is_creature(thing) || (thing->owner != PLAYER_GOOD))
         return false;
     return ((thing->alloc_flags & TAlF_IsControlled) != 0);
 }
@@ -295,7 +295,7 @@ void world_sword_local_turn(void)
 
 TbBool world_sword_command(int user, PlayerNumber me, const char *args)
 {
-    if (!world_mode_active())
+    if (!world_endless_active())
         return false;
     char word[64] = "", rest[64] = "";
     while (*args == ' ')
@@ -495,7 +495,7 @@ static void sw_test(void)
 
 void world_sword_turn(void)
 {
-    if (!world_mode_active())
+    if (!world_endless_active())
         return;
     sw_test();
     if ((game.play_gameturn % 8) != 3)

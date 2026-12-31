@@ -116,7 +116,7 @@ static TbBool wch_crown_tried;
 
 static TbBool wch_server(void)
 {
-    return world_mode_active() && !(netstate_is_client() && netstate_thin_mode()); /* mp: server */
+    return world_endless_active() && !(netstate_is_client() && netstate_thin_mode()); /* mp: server */
 }
 
 static TbBool wch_seat_ok(PlayerNumber p)
@@ -322,7 +322,7 @@ static void wch_aura_turn(void)
         memset(wch_aura_at, 0, sizeof(wch_aura_at));
         wch_aura_stamp = 1;
     }
-    if (!world_mode_active())
+    if (!world_endless_active())
         return;
     for (PlayerNumber p = 0; p < PLAYERS_MAX; p++)
     {
@@ -344,7 +344,7 @@ static void wch_aura_turn(void)
 
 int world_champion_aura(const struct Thing *thing)
 {
-    if (!world_mode_active() || !thing_exists(thing) || (thing->index >= THINGS_COUNT) || (wch_aura_at[thing->index] != wch_aura_stamp))
+    if (!world_endless_active() || !thing_exists(thing) || (thing->index >= THINGS_COUNT) || (wch_aura_at[thing->index] != wch_aura_stamp))
         return 0;
     return wch_aura_n[thing->index];
 }
@@ -374,7 +374,7 @@ void world_champion_reset_time(const struct Thing *thing, int32_t *ritime)
 
 TbBool world_champion_debuff(PlayerNumber p)
 {
-    if (!world_mode_active() || !wch_seat_ok(p))
+    if (!world_endless_active() || !wch_seat_ok(p))
         return false;
     return (game.world_ch_out_until[p] != 0) || (game.world_ch_lost[p] != 0);
 }
@@ -627,7 +627,7 @@ void world_champion_packet_choose(PlayerNumber p, ThingIndex idx)
 /** The keeper's named Champion (the page, the K key, the keeper's levels on top). */
 static TbBool wch_named(const struct Thing *thing)
 {
-    if (!world_mode_active() || !thing_exists(thing) || (thing->class_id != TCls_Creature) || !wch_seat_ok(thing->owner))
+    if (!world_endless_active() || !thing_exists(thing) || (thing->class_id != TCls_Creature) || !wch_seat_ok(thing->owner))
         return false;
     return (thing->index != 0) && (game.world_ch_thing[thing->owner] == thing->index);
 }
@@ -636,7 +636,7 @@ TbBool world_champion_is(const struct Thing *thing)
 {
     if (wch_named(thing))
         return true;
-    if (!world_mode_active() || !thing_exists(thing) || (thing->class_id != TCls_Creature) || (thing->index == 0))
+    if (!world_endless_active() || !thing_exists(thing) || (thing->class_id != TCls_Creature) || (thing->index == 0))
         return false;
     for (int k = 0; k < WCH_EXTRA_MAX; k++)
         if ((game.world_ch_extra_thing[k] == thing->index) && (game.world_ch_extra_owner[k] == thing->owner))
@@ -844,7 +844,7 @@ static long wch_level_pct(long inc, int lvl, int bonus)
 HitPoints world_champion_adjust_damage(struct Thing *victim, struct Thing *attacker, HitPoints dmg)
 {
     (void)victim;
-    if (!world_mode_active() || (dmg <= 0) || !thing_exists(attacker) || (attacker->class_id != TCls_Creature) ||
+    if (!world_endless_active() || (dmg <= 0) || !thing_exists(attacker) || (attacker->class_id != TCls_Creature) ||
         !wch_seat_ok(attacker->owner))
         return dmg;
     const PlayerNumber p = attacker->owner;
@@ -933,7 +933,7 @@ void world_champion_status_at(const struct Thing *thing, long scrpos_x, long scr
 void world_champion_possess_key(void)
 {
     const PlayerNumber me = my_player_number;
-    if (!world_mode_active() || !wch_seat_ok(me))
+    if (!world_endless_active() || !wch_seat_ok(me))
         return;
     if ((game.world_ch_thing[me] == 0) && (game.world_ch_model[me] != 0))
     {
@@ -978,7 +978,7 @@ long world_champion_wait_seconds(PlayerNumber p)
 
 TbBool world_champion_named(PlayerNumber p)
 {
-    return world_mode_active() && wch_seat_ok(p) && ((game.world_ch_thing[p] != 0) || (game.world_ch_model[p] != 0));
+    return world_endless_active() && wch_seat_ok(p) && ((game.world_ch_thing[p] != 0) || (game.world_ch_model[p] != 0));
 }
 
 void world_champion_seat_reset(PlayerNumber p)

@@ -49,6 +49,7 @@
 #include "world_misdeeds.h"
 #include "world_keepsake.h"
 #include "world_stream.h"
+#include "dm_report.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -576,6 +577,12 @@ void activate_event_box(EventIndex evidx)
             break;
         case EvKind_Information:
             /* (endless: the Social list's notices carry their own words, world_social.c) */
+            if (event->target == DmFinishNotice && dm_match_active() &&
+                dm_finish_text(game.evntbox_scroll_window.text,sizeof(game.evntbox_scroll_window.text))) {
+                other_off = 1;
+                turn_on_menu(GMnu_TEXT_INFO);
+                break;
+            }
             if (world_trade_event_text(event, game.evntbox_text_buffer, sizeof(game.evntbox_text_buffer)) ||
                 world_social_event_text(event, game.evntbox_text_buffer, sizeof(game.evntbox_text_buffer)) ||
                 world_misdeeds_virtue_event_text(event, game.evntbox_text_buffer, sizeof(game.evntbox_text_buffer)) ||

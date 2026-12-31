@@ -66,6 +66,7 @@
 #include "world_boss.h"
 #include "world_colours.h"
 #include "world_stream.h"
+#include "config_keeperfx.h"
 #include "local_camera.h"
 #include "keeperfx.hpp"
 #include "frontmenu_ingame_map.h"
@@ -94,11 +95,23 @@ enum WdbWhat { WDbg_BossNow = 1, WDbg_Gold = 2, WDbg_Spawn = 3, WDbg_Fog = 4 };
    stayed invisible to a joined debug build - the user, 2026-12-06) */
 static TbBool wdb_sees_all[PLAYERS_MAX];
 
+static TbBool wdb_fog_told;
+
+/* A previous game may have left the local map or the server's per-seat
+ * visibility unfiltered. Deathmatch always starts with normal vision. */
+void dm_debug_fog_reset(void)
+{
+    world_debug_fog_off = false;
+    wdb_fog_told = false;
+    memset(wdb_sees_all, 0, sizeof(wdb_sees_all));
+}
+
 TbBool world_debug_player_sees_all(PlayerNumber plyr_idx)
 {
-    /* (with cheats on only: a game that may not cheat keeps its fog filter, whatever packets came before) */
-    return (plyr_idx >= 0) && (plyr_idx < PLAYERS_MAX) && wdb_sees_all[plyr_idx] &&
-        user_cheats_allowed(get_player_primary_user(get_player(plyr_idx)));
+    if (plyr_idx < 0 || plyr_idx >= PLAYERS_MAX || !wdb_sees_all[plyr_idx])
+        return false;
+    const NetUserId user = get_player_primary_user(get_player(plyr_idx));
+    return user_cheats_allowed(user);
 }
 
 /* the window's controls */
@@ -162,7 +175,7 @@ static TbBool wdb_allowed(void)
         if (wdb_focus!=WC_None) LbStopTextInput();
         wdb_focus = WC_None;
     }
-    if (world_debug_fog_off && (!allowed || wdb_fog_locked()))
+    if (world_debug_fog_off && (wdb_fog_locked() || !allowed))
     {
         world_debug_fog_off = false;
         wdb_fog_redraw();
@@ -1061,19 +1074,17 @@ static void wdb_fog_test(void)
 
 static void wdb_fog_tell_server(void)
 {
-    static TbBool told = false;
-    wdb_fog_test();
     static TbClockMSec told_at = 0;
     if (!netstate_is_client()) /* mp: test */
         return;
     const TbClockMSec now = LbTimerClock();
-    if ((told == world_debug_fog_off) && (!world_debug_fog_off || (now - told_at < 5000)))
+    if ((wdb_fog_told == world_debug_fog_off) && (!world_debug_fog_off || (now - told_at < 5000)))
         return;
     struct Packet *pckt = get_packet(my_player_number);
     if ((pckt == NULL) || (pckt->action != PckA_None))
         return;
     wdb_send((unsigned long)WDbg_Fog << 28, world_debug_fog_off ? 1 : 0);
-    told = world_debug_fog_off;
+    wdb_fog_told = world_debug_fog_off;
     told_at = now;
 }
 
@@ -1082,8 +1093,9 @@ TbBool world_debug_menu_inputs(void)
     if (netstate_dedicated())
         return false;
     if (!wdb_allowed())
-        return false; /* (cheats off: F11 and the test switch do nothing) */
+        return false;
     wdb_test_turn();
+    wdb_fog_test();
     wdb_fog_tell_server();
     const unsigned char view = get_local_view_type();
     if (view != PVT_DungeonTop)

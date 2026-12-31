@@ -113,6 +113,8 @@
 #include "keeperfx.hpp"
 #include "world_undead.h"
 #include "world_game_rules.h"
+#include "world_dm_arena.h"
+#include "world_deathmatch.h"
 #include "world_crowns.h"
 #include "post_inc.h"
 
@@ -302,10 +304,18 @@ struct KaiView {
     TbBool fighting[PLAYERS_MAX];        /* a neighbour's creatures are fighting someone */
 };
 
+const struct Thing *world_keeper_ai_known_heart(PlayerNumber observer, PlayerNumber owner)
+{
+    const struct Thing *heart = find_players_dungeon_heart(owner);
+    if (observer != owner && dm_classic_active() && thing_exists(heart) && !thing_revealed(heart, observer))
+        return INVALID_THING;
+    return heart;
+}
+
 static void kai_look(PlayerNumber p, const struct Coord3d *heart, struct KaiView *v)
 {
     memset(v, 0, sizeof(*v));
-    const TbBool assistant = world_keeper_ai_is_assistant(p);
+    const TbBool use_fog = world_keeper_ai_is_assistant(p) || dm_classic_active();
     world_threat_army(p, &v->army);
     v->home_d2 = LONG_MAX;
     v->neutral_d2 = LONG_MAX;
@@ -339,7 +349,7 @@ static void kai_look(PlayerNumber p, const struct Coord3d *heart, struct KaiView
                 v->away++;
             continue;
         }
-        if (assistant && (creature_is_invisible(t) || !subtile_revealed(t->mappos.x.stl.num, t->mappos.y.stl.num, p)))
+        if (use_fog && (creature_is_invisible(t) || !thing_revealed(t, p)))
             continue;
         if (o == game.neutral_player_num)
         {
@@ -1457,6 +1467,7 @@ static TbBool kai_eco_foe_near(PlayerNumber p, MapSubtlCoord sx, MapSubtlCoord s
 static void kai_eco_scan_foes(PlayerNumber p, const struct Coord3d *heart)
 {
     const TbBool assistant = world_keeper_ai_is_assistant(p);
+    const TbBool use_fog = assistant || dm_classic_active();
     struct KaiEco *e = &kai_eco[p];
     e->foe_n = 0;
     const struct StructureList *slist = get_list_for_thing_class(TCls_Creature);
@@ -1477,8 +1488,7 @@ static void kai_eco_scan_foes(PlayerNumber p, const struct Coord3d *heart)
             ((world_raid_hero_target(t) == p && !world_raid_hero_retreating(t)) ||
              (world_siegecamp_hero(t) && !world_siegecamp_hidden(t) &&
               creature_control_get_from_thing(t)->party.target_plyr_idx == p));
-        if (assistant && !marker && (creature_is_invisible(t) ||
-            !subtile_revealed(t->mappos.x.stl.num, t->mappos.y.stl.num, p))) continue;
+        if (use_fog && !marker && (creature_is_invisible(t) || !thing_revealed(t, p))) continue;
         if (!kai_enemy(p, o) || (!marker && thing_is_creature_digger(t) && !(assistant && world_alarm_hero(t))) ||
             creature_is_kept_in_prison(t) ||
             creature_is_being_tortured(t) || creature_is_being_unconscious(t))
@@ -2316,7 +2326,7 @@ static void kai_gem_seed(PlayerNumber p, const struct Coord3d *heart, uint32_t i
     const MapSlabCoord hx = subtile_slab(heart->x.stl.num), hy = subtile_slab(heart->y.stl.num);
     const int r = KAI_GEM_SEED_R;
     const struct WgOptions *options = world_generation_options();
-    const TbBool check_circle = world_gen_version() >= WG_GEM_CIRCLES_VERSION;
+    const TbBool check_circle = world_endless_active() && world_gen_version() >= WG_GEM_CIRCLES_VERSION;
     if (check_circle)
     {
         int64_t wx, wy;
@@ -2768,6 +2778,12 @@ static void kai_init(PlayerNumber p, uint32_t id_hash)
     ks->used = 1;
     ks->target = -1;
     ks->personality = (uint8_t)kai_personality_of(id_hash);
+    if (dm_is_match(dm_live_profile()))
+    {
+        const int style = (dm_live_profile() - DmDuelTag) % DmProfiles;
+        if (style == DmS_Aggressive) ks->personality = KaiP_Warlord;
+        if (style == DmS_Defensive) ks->personality = KaiP_Turtle;
+    }
     memset(kai_set_side[p], 0, sizeof(kai_set_side[p]));
     SYNCLOG("Keeper AI: player %d is %s", (int)p, kai_traits[ks->personality].name);
 }
@@ -3387,11 +3403,12 @@ static void kai_world_explore(PlayerNumber p, struct Computer2 *comp, const stru
         return;
     int64_t hwx, hwy;
     world_slab_to_world(subtile_slab(heart->x.stl.num), subtile_slab(heart->y.stl.num), &hwx, &hwy);
+    const struct DmArena *arena = dm_current_arena();
     /* away from the nearest human keeper while one is within 300 slabs */
     double ux = 0.0, uy = 0.0;
     TbBool away = false;
     const PlayerNumber h = kai_nearest_human(p);
-    const struct Thing *hh = (h >= 0) ? find_players_dungeon_heart(h) : NULL;
+    const struct Thing *hh = (h >= 0) ? world_keeper_ai_known_heart(p, h) : NULL;
     if (thing_exists(hh))
     {
         int64_t hx, hy;
@@ -3425,6 +3442,7 @@ static void kai_world_explore(PlayerNumber p, struct Computer2 *comp, const stru
             extra = (kind == WgT_Portal) ? -20.0 : (kind == WgT_Fortress) ? 60.0 : 0.0;
         } else
         {
+            if (arena) break; /* No Endless outposts on the frozen board. */
             /* the hero outpost nearest it (outposts are decided by regions, not the generator's list) */
             int64_t x0, y0, hxw, hyw, gx, gy;
             int odx, ody;
@@ -3474,7 +3492,17 @@ static void kai_world_explore(PlayerNumber p, struct Computer2 *comp, const stru
         const double dist = 60.0 + 5.0 * kai_wx_ring[p];
         tx = hwx + (int64_t)lround(dist * dirs[k][0]);
         ty = hwy + (int64_t)lround(dist * dirs[k][1]);
-        what = "the world beyond its ground";
+        if (arena) {
+            /* A perimeter start often points away from its rival and straight
+             * into the rim. Explore inward instead of digging off the board. */
+            const int left = DmHome+arena->left, top = DmHome+arena->top;
+            const int inset = DmRimDepth+1;
+            if (tx < left+inset || tx >= left+arena->side-inset)
+                tx = left+arena->side/2;
+            if (ty < top+inset || ty >= top+arena->side-inset)
+                ty = top+arena->side/2;
+        }
+        what = arena ? "the arena interior" : "the world beyond its ground";
         way_out = true;
     }
     MapSlabCoord ex, ey;
@@ -3759,7 +3787,7 @@ static void kai_think_stance(PlayerNumber p, struct Computer2 *comp, struct KaiS
             return;
         }
         /* nothing left to march on (the neighbour went, its heart out of reach): the assault ends */
-        const struct Thing *theirs_heart = (ks->target >= 0) ? find_players_dungeon_heart(ks->target) : INVALID_THING;
+        const struct Thing *theirs_heart = (ks->target >= 0) ? world_keeper_ai_known_heart(p, ks->target) : INVALID_THING;
         const TbBool reachable = thing_exists(theirs_heart) && (kai_dist2(&theirs_heart->mappos, &heart) <= KAI_SLABS2(KAI_REACH_R));
         if ((ks->target < 0) || ((v.near_d2[ks->target] == LONG_MAX) && !reachable && !is_there_an_attack_task(comp) &&
             ((GameTurnDelta)(game.play_gameturn - ks->since) > KAI_IDLE_ASSAULT)))
@@ -3774,11 +3802,9 @@ static void kai_think_stance(PlayerNumber p, struct Computer2 *comp, struct KaiS
             if (kai_start_attack(comp, ks->target, &v.near_pos[ks->target]))
                 SYNCLOG("Keeper AI: player %d (%s) marches on player %d's creatures at engine slab (%d,%d)", (int)p, tr->name,
                     (int)ks->target, (int)subtile_slab(v.near_pos[ks->target].x.stl.num), (int)subtile_slab(v.near_pos[ks->target].y.stl.num));
-        } else if (ks->target >= 0)
+        } else if (reachable)
         {
-            const struct Thing *theirs = find_players_dungeon_heart(ks->target);
-            if (thing_exists(theirs) && (kai_dist2(&theirs->mappos, &heart) <= KAI_SLABS2(KAI_REACH_R)) &&
-                kai_start_attack(comp, ks->target, &theirs->mappos))
+            if (kai_start_attack(comp, ks->target, &theirs_heart->mappos))
                 SYNCLOG("Keeper AI: player %d (%s) marches on player %d's heart", (int)p, tr->name, (int)ks->target);
         }
         return;
@@ -3803,6 +3829,28 @@ static void kai_think_stance(PlayerNumber p, struct Computer2 *comp, struct KaiS
         {
             target = o;
             target_near = weight;
+        }
+    }
+    /* Once neighbours fall, the next opponent can lie outside the normal
+     * contact radius. In Classic only previously discovered Hearts qualify. */
+    if (target < 0 && dm_match_active())
+    {
+        long best = LONG_MAX;
+        for (PlayerNumber o = 0; o < PLAYERS_COUNT; ++o)
+        {
+            if (o == PLAYER_GOOD || !kai_enemy(p, o) || get_player(o)->victory_state == VicS_LostLevel)
+                continue;
+            const struct Thing *other = world_keeper_ai_known_heart(p, o);
+            if (!thing_exists(other))
+                continue;
+            const long distance = kai_dist2(&other->mappos, &heart);
+            if (distance < best)
+            {
+                best = distance;
+                target = o;
+                v.near_d2[o] = distance;
+                v.near_pos[o] = other->mappos;
+            }
         }
     }
     if (target < 0)
@@ -5189,7 +5237,7 @@ static PlayerNumber kai_nearest_human(PlayerNumber p)
     {
         if (!world_player_is_human(q) || !player_exists(get_player(q)))
             continue;
-        const struct Thing *hh = find_players_dungeon_heart(q);
+        const struct Thing *hh = world_keeper_ai_known_heart(p, q);
         if (!thing_exists(hh))
             continue;
         const int64_t dx = (int64_t)hh->mappos.x.stl.num - mine->mappos.x.stl.num;

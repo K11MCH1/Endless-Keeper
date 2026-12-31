@@ -319,7 +319,7 @@ static const struct WorldCombatStats ritual_avatar = {800, 40, 50, 75, 60, 10, 4
 
 TbBool world_ritual_avatar(const struct Thing *thing)
 {
-    if (!thing_is_creature(thing) || thing->owner != PLAYER_GOOD || !world_mode_active())
+    if (!thing_is_creature(thing) || thing->owner != PLAYER_GOOD || !world_endless_active())
         return false;
     const struct CreatureControl *ctrl = creature_control_get_from_thing(thing);
     return !creature_control_invalid(ctrl) && ctrl->party.original_objective == SH_AVATAR &&
@@ -559,7 +559,7 @@ static long wb_share_gold(PlayerNumber p)
 
 PlayerNumber world_boss_loot_owner(const struct Thing *thing)
 {
-    if (!world_mode_active() || (game.world_boss_phase != WBP_Loot) || !thing_exists(thing) || (thing->index == 0))
+    if (!world_endless_active() || (game.world_boss_phase != WBP_Loot) || !thing_exists(thing) || (thing->index == 0))
         return PLAYER_NONE;
     if (thing->class_id != TCls_Object)
         return PLAYER_NONE;
@@ -645,7 +645,7 @@ TbBool world_boss_take_gold(struct Thing *thing, PlayerNumber plyr_idx)
 
 TbBool world_boss_blocks_pickup(const struct Thing *thing, PlayerNumber plyr_idx)
 {
-    if (!world_mode_active() || (game.world_boss_phase < WBP_Fight) || !thing_exists(thing))
+    if (!world_endless_active() || (game.world_boss_phase < WBP_Fight) || !thing_exists(thing))
         return false;
     const PlayerNumber lo = world_boss_loot_owner(thing);
     if (lo != PLAYER_NONE)
@@ -661,7 +661,7 @@ TbBool world_boss_blocks_pickup(const struct Thing *thing, PlayerNumber plyr_idx
  *  creature's own. Anyone else, or the boss out of its fight: 100. */
 long world_boss_damage_percent(const struct Thing *thing)
 {
-    if ((wb_boss_idx == 0) || (thing == NULL) || (thing->index != wb_boss_idx) || !world_mode_active() ||
+    if ((wb_boss_idx == 0) || (thing == NULL) || (thing->index != wb_boss_idx) || !world_endless_active() ||
         (game.world_boss_phase != WBP_Fight))
         return 100;
     return WB_HARM_PERCENT;
@@ -672,7 +672,7 @@ long world_boss_damage_percent(const struct Thing *thing)
 #define WB_DODGE_BYPASS 60
 long world_dodge_bypass_percent(const struct Thing *attacker)
 {
-    if ((wb_boss_idx == 0) || (attacker == NULL) || (attacker->index != wb_boss_idx) || !world_mode_active() ||
+    if ((wb_boss_idx == 0) || (attacker == NULL) || (attacker->index != wb_boss_idx) || !world_endless_active() ||
         (game.world_boss_phase != WBP_Fight))
         return 0;
     return WB_DODGE_BYPASS;
@@ -683,7 +683,7 @@ long world_boss_reset_turns(const struct Thing *thing, int inst_idx, long turns)
     /* (the first version pushed the turn an ability was last used into the future, and took the pushed turn for a
        new use when it came round: after its first use every ability was put off for good, and the boss never struck
        again; the user saw it stand still with creatures in front of it) */
-    if ((wb_boss_idx == 0) || (thing == NULL) || (thing->index != wb_boss_idx) || !world_mode_active() ||
+    if ((wb_boss_idx == 0) || (thing == NULL) || (thing->index != wb_boss_idx) || !world_endless_active() ||
         (game.world_boss_phase != WBP_Fight))
         return turns;
     if (wb_wolf())
@@ -754,7 +754,7 @@ void world_boss_note_harm(const struct Thing *victim, HitPoints dmg, PlayerNumbe
     /* (the boss's, or nobody's: in the arena nothing else can harm the team, and some of its spells' harm comes as
        nobody's) */
     if (!wb_hits_on() || ((from != PLAYER_GOOD) && (from >= 0)) || (dmg <= 0) || (victim == NULL) ||
-        (victim->class_id != TCls_Creature) || !world_mode_active() || (game.world_boss_phase != WBP_Fight) ||
+        (victim->class_id != TCls_Creature) || !world_endless_active() || (game.world_boss_phase != WBP_Fight) ||
         (victim->owner >= PLAYERS_MAX) || (game.world_boss_joined[victim->owner] != 1) || !world_apart_thing(victim))
         return;
     wb_hit_victim = victim->index; /* (the hit, for its log line when it lands) */
@@ -767,7 +767,7 @@ TbBool world_boss_no_fear(const struct Thing *thing)
         return true;
     /* (a mark on the creatures, set once a turn, was not enough: the game's own combat takes such a mark off as it
        begins a fight and asks about fear in the same step, so the weak ran from the boss the moment they reached it) */
-    if (!world_mode_active() || (game.world_boss_phase != WBP_Fight) || (thing == NULL) || (wb_boss_idx == 0))
+    if (!world_endless_active() || (game.world_boss_phase != WBP_Fight) || (thing == NULL) || (wb_boss_idx == 0))
         return false;
     MapSlabCoord x1, y1, x2, y2;
     if (!wb_engine_box(&x1, &y1, &x2, &y2))
@@ -782,14 +782,14 @@ unsigned long world_boss_immune_flags(const struct Thing *thing)
         return CSAfF_Slow | CSAfF_Freeze;
     /* the user, 2026-12-11: "The World Boss should be immune to Slow and Freeze" (from its coming to its end, by any
        caster, trap or power) */
-    if ((wb_boss_idx != 0) && (thing != NULL) && (thing->index == wb_boss_idx) && world_mode_active())
+    if ((wb_boss_idx != 0) && (thing != NULL) && (thing->index == wb_boss_idx) && world_endless_active())
         return CSAfF_Slow | CSAfF_Freeze;
     return 0;
 }
 
 TbBool world_boss_takes_all(const struct Thing *victim)
 {
-    return (wb_boss_idx != 0) && (victim != NULL) && (victim->index == wb_boss_idx) && world_mode_active() &&
+    return (wb_boss_idx != 0) && (victim != NULL) && (victim->index == wb_boss_idx) && world_endless_active() &&
         (game.world_boss_phase == WBP_Fight) && !wb_lord_waiting();
 }
 
@@ -839,7 +839,7 @@ TbBool world_boss_truce(const struct Thing *thing1, const struct Thing *thing2)
 {
     /* (found in a test on a server, 2026-11-14: two keepers who were not allied sent eight creatures each, and
        the sixteen fought each other to the death beside a boss that lost 83 health of 337,500) */
-    if (!world_mode_active() || (game.world_boss_phase < WBP_Fight) || (thing1 == NULL) || (thing2 == NULL) ||
+    if (!world_endless_active() || (game.world_boss_phase < WBP_Fight) || (thing1 == NULL) || (thing2 == NULL) ||
         (thing1->owner == thing2->owner))
         return false;
     /* Role-based combat assumes an open arena. A dormant Lord must
@@ -863,7 +863,7 @@ TbBool world_boss_spares(const struct Thing *victim, PlayerNumber from)
 {
     /* (the keepers at the fight need not be allied; whether a truce stops harm at all is the world's friendly-fire
        variable, world_truce.c, which asks this) */
-    if (!world_mode_active() || (game.world_boss_phase < WBP_Fight) || (victim == NULL) ||
+    if (!world_endless_active() || (game.world_boss_phase < WBP_Fight) || (victim == NULL) ||
         (victim->class_id != TCls_Creature) || (from < 0) || (from == PLAYER_GOOD))
         return false;
     const PlayerNumber p = victim->owner;
@@ -878,7 +878,7 @@ TbBool world_boss_spares(const struct Thing *victim, PlayerNumber from)
 
 long world_boss_hit_percent(const struct Thing *shotng)
 {
-    if ((wb_boss_idx == 0) || (shotng == NULL) || ((ThingIndex)shotng->parent_idx != wb_boss_idx) || !world_mode_active() ||
+    if ((wb_boss_idx == 0) || (shotng == NULL) || ((ThingIndex)shotng->parent_idx != wb_boss_idx) || !world_endless_active() ||
         (game.world_boss_phase != WBP_Fight))
         return 100;
     return WB_HIT_PERCENT;
@@ -886,7 +886,7 @@ long world_boss_hit_percent(const struct Thing *shotng)
 
 TbBool world_boss_is_active(const struct Thing *thing)
 {
-    return world_mode_active() && (thing != NULL) && (game.world_boss_thing != 0) &&
+    return world_endless_active() && (thing != NULL) && (game.world_boss_thing != 0) &&
         (thing->index == game.world_boss_thing) && (thing->class_id == TCls_Creature) &&
         (game.world_boss_phase == WBP_Fight);
 }
@@ -894,7 +894,7 @@ TbBool world_boss_is_active(const struct Thing *thing)
 TbBool world_boss_resists_flinch(const struct Thing *thing)
 {
     return world_boss_is_active(thing) || (game.world_boss_phase == WBP_Fight && thing != NULL &&
-        thing->class_id == TCls_Creature && thing->owner == PLAYER_GOOD && world_mode_active() && world_apart_thing(thing));
+        thing->class_id == TCls_Creature && thing->owner == PLAYER_GOOD && world_endless_active() && world_apart_thing(thing));
 }
 
 static int wbc_pl_rect[4];
@@ -913,13 +913,13 @@ TbBool world_boss_keeper_defeated(PlayerNumber plyr_idx)
 {
     /* (2026-12-12, the user: a Defeated keeper who spectates "can't help their allies though, so casting spells are
        disabled"; on its prompt as well) */
-    return world_mode_active() && (plyr_idx >= 0) && (plyr_idx < PLAYERS_MAX) && (game.world_boss_phase >= WBP_Fight) &&
+    return world_endless_active() && (plyr_idx >= 0) && (plyr_idx < PLAYERS_MAX) && (game.world_boss_phase >= WBP_Fight) &&
         (game.world_boss_joined[plyr_idx] == 1) && (game.world_boss_defeated[plyr_idx] != 0);
 }
 
 TbBool world_boss_player_away(PlayerNumber plyr_idx)
 {
-    return world_mode_active() && (plyr_idx >= 0) && (plyr_idx < PLAYERS_MAX) && (game.world_boss_phase >= WBP_Fight) &&
+    return world_endless_active() && (plyr_idx >= 0) && (plyr_idx < PLAYERS_MAX) && (game.world_boss_phase >= WBP_Fight) &&
         (game.world_boss_joined[plyr_idx] == 1);
 }
 
@@ -927,7 +927,7 @@ TbBool world_boss_holds_needs(const struct Thing *thing)
 {
     /* (the user, 2026-11-29: "Hunger, damage from starvation and mood should be disabled during World Boss Events": the
        creatures of a keeper at the fight, those fighting and those paused at home alike) */
-    if ((game.world_boss_phase < WBP_Fight) || (thing == NULL) || (thing->class_id != TCls_Creature) || !world_mode_active())
+    if ((game.world_boss_phase < WBP_Fight) || (thing == NULL) || (thing->class_id != TCls_Creature) || !world_endless_active())
         return false;
     const PlayerNumber p = thing->owner;
     return (p >= 0) && (p < PLAYERS_MAX) && (game.world_boss_joined[p] == 1);
@@ -1016,7 +1016,7 @@ TbBool world_boss_thing_paused(const struct Thing *thing)
        keeper goes home, its creatures outside the arena and every creature round its dungeon (its Heart's
        WB_PAUSE_SLABS, or on its ground) stand still: no turn of theirs is played and nothing harms them. A dying
        creature dies on. The machine that runs the world decides; a joined machine is sent the result.) */
-    if ((game.world_boss_phase < WBP_Fight) || (thing == NULL) || (thing->class_id != TCls_Creature) || !world_mode_active())
+    if ((game.world_boss_phase < WBP_Fight) || (thing == NULL) || (thing->class_id != TCls_Creature) || !world_endless_active())
         return false;
     if (WB_BLACKGLASS && thing->index == wb_boss_idx && (wb_lord_waiting() || wb.abyss.defeated))
         return true;
@@ -1070,7 +1070,7 @@ static TbBool wb_view_box(MapCoord *bx1, MapCoord *by1, MapCoord *bx2, MapCoord 
 static TbBool wb_me_at_fight(void)
 {
     const PlayerNumber me = my_player_number;
-    return world_mode_active() && (game.world_boss_phase >= WBP_Fight) && (me >= 0) && (me < PLAYERS_MAX) &&
+    return world_endless_active() && (game.world_boss_phase >= WBP_Fight) && (me >= 0) && (me < PLAYERS_MAX) &&
         (game.world_boss_joined[me] == 1) && !observer_is_active() && !netstate_dedicated();
 }
 
@@ -1093,7 +1093,7 @@ static TbBool wb_waiting_apart;
 
 void world_boss_want_chunks(void (*want)(int64_t wx, int64_t wy, int r))
 {
-    if (!world_mode_active())
+    if (!world_endless_active())
         return;
     if (game.world_boss_phase >= WBP_Fight)
         want(WB_ARENA_X, WB_ARENA_Y, 2);
@@ -1416,7 +1416,7 @@ int world_boss_role_of(const struct Thing *thing)
 {
     /* (asked by the game's combat for every creature that fights anywhere: the fight's phase first) */
     if ((wb_boss_idx == 0) || (game.world_boss_phase != WBP_Fight) || (wb_travel != 0) || (thing == NULL) ||
-        (thing->class_id != TCls_Creature) || !world_mode_active())
+        (thing->class_id != TCls_Creature) || !world_endless_active())
         return WBR_None;
     const PlayerNumber p = thing->owner;
     if ((p < 0) || (p >= PLAYERS_MAX) || (game.world_boss_joined[p] != 1))
@@ -1438,7 +1438,7 @@ int world_boss_role_of(const struct Thing *thing)
 /** The place on its keeper's team of the creature that was thing `was`, made at `born` (-1: none, or no fight). */
 static int wb_pick_of(PlayerNumber p, ThingIndex was, GameTurn born)
 {
-    if (!world_mode_active() || (p < 0) || (p >= PLAYERS_MAX) || (game.world_boss_phase < WBP_Fight) ||
+    if (!world_endless_active() || (p < 0) || (p >= PLAYERS_MAX) || (game.world_boss_phase < WBP_Fight) ||
         (game.world_boss_joined[p] != 1) || (was == 0))
         return -1;
     for (int k = 0; k < (int)wb_pick_n[p]; k++)
@@ -1606,7 +1606,7 @@ MapCoordDelta world_boss_wop_reach(const struct Thing *caster)
 long world_boss_effect_spread_percent(const struct Thing *efftng)
 {
     /* (by the game state, so that a joined player's machine draws the same flames) */
-    if (!world_mode_active() || (efftng == NULL) || (game.world_boss_thing == 0) ||
+    if (!world_endless_active() || (efftng == NULL) || (game.world_boss_thing == 0) ||
         (efftng->parent_idx != game.world_boss_thing) || (game.world_boss_phase != WBP_Fight) || wb_plain())
         return 100;
     const struct EffectConfigStats *effcst = get_effect_model_stats(efftng->model);
@@ -1727,7 +1727,7 @@ int world_boss_tank_limit(int creatures)
 
 void world_boss_on_damage(const struct Thing *victim, HitPoints dmg, PlayerNumber from)
 {
-    if ((dmg <= 0) || !world_mode_active() || (game.world_boss_phase != WBP_Fight) || netstate_is_client() || /* mp: server */
+    if ((dmg <= 0) || !world_endless_active() || (game.world_boss_phase != WBP_Fight) || netstate_is_client() || /* mp: server */
         !thing_is_creature(victim))
         return;
     if ((wb_boss_idx > 0) && (victim->index == wb_boss_idx))
@@ -1792,7 +1792,7 @@ TbBool world_boss_fighters_left(void)
     have = true;
     turn = game.play_gameturn;
     any = false;
-    if (!world_mode_active() || (game.world_boss_phase != WBP_Fight))
+    if (!world_endless_active() || (game.world_boss_phase != WBP_Fight))
         return any;
     for (PlayerNumber p = 0; (p < PLAYERS_MAX) && !any; p++)
     {
@@ -2057,7 +2057,7 @@ static TbBool wb_keep_installed(void)
 
 void world_boss_packet_join(PlayerNumber plyr_idx, uint32_t par1, uint32_t par2, uint16_t par3)
 {
-    if (!world_mode_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX))
+    if (!world_endless_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX))
         return;
     const int at = (int)((par2 >> 16) & 0xFF), total = (int)((par2 >> 24) & 0xFF);
     /* One arena. The first non-empty party chooses the encounter. Recheck
@@ -3654,7 +3654,7 @@ static void wb_payday_test(void)
 
 void world_boss_turn(void)
 {
-    if (!world_mode_active())
+    if (!world_endless_active())
         return;
     if ((world_rules_boss_pct() <= 0) && (wb_every <= 0) && (getenv("KFX_WORLD_BOSSEVERY") == NULL) &&
         (game.world_boss_phase == WBP_Waiting))
@@ -4261,7 +4261,7 @@ static TbBool wb_strip_clickable(void)
     const PlayerNumber me = my_player_number;
     const TbBool joined = (me >= 0) && (me < PLAYERS_MAX) && game.world_boss_joined[me];
     const TbBool listed = (me >= 0) && (me < PLAYERS_MAX) && (game.world_boss_lobby[me] != 0);
-    return world_mode_active() && (game.world_boss_phase == WBP_Open) && !observer_is_active() && !netstate_dedicated() &&
+    return world_endless_active() && (game.world_boss_phase == WBP_Open) && !observer_is_active() && !netstate_dedicated() &&
         (joined || wb_sent || listed || (wb_list_count() < WB_PLAYERS_LIMIT));
 }
 
@@ -4526,9 +4526,9 @@ void world_boss_draw(int x, int y, int w)
     else
         world_pastlives_hide();
     wb_strip_box[2] = 0; /* (not drawn: its button goes too) */
-    if (world_mode_active() && !world_boss_local_away() && wb_lion_bar())
+    if (world_endless_active() && !world_boss_local_away() && wb_lion_bar())
         return;
-    if (!world_mode_active() || (game.world_boss_until == 0) || (w < 0)) /* (w < 0: hidden, its button gone) */
+    if (!world_endless_active() || (game.world_boss_until == 0) || (w < 0)) /* (w < 0: hidden, its button gone) */
         return;
     const PlayerNumber me = my_player_number;
     const uint8_t mine = ((me >= 0) && (me < PLAYERS_MAX)) ? game.world_boss_joined[me] : 0;
@@ -6258,7 +6258,7 @@ static void wb_pick_background(struct GuiMenu *gmnu)
         return;
     }
     world_window_frame(gmnu->pos_x, gmnu->pos_y, gmnu->width, gmnu->height, max(1, (gmnu->height*16+WbcPickH/2)/WbcPickH));
-    if (world_mode_active())
+    if (world_endless_active())
         wbc_paint_players(gmnu);
 }
 
@@ -6631,14 +6631,14 @@ static void wb_pan_test(void)
 
 TbBool world_boss_local_away(void)
 {
-    return world_mode_active() && !observer_is_active() && !netstate_dedicated() && (world_boss_player_away(my_player_number) ||
+    return world_endless_active() && !observer_is_active() && !netstate_dedicated() && (world_boss_player_away(my_player_number) ||
         camera_away || (wb_home_until && (GameTurnDelta)(wb_home_until-game.play_gameturn)>0 &&
         (GameTurnDelta)(wb_home_until-game.play_gameturn)<=WB_HOME_TURNS));
 }
 
 void world_boss_local_turn(void)
 {
-    if (!world_mode_active() || netstate_dedicated())
+    if (!world_endless_active() || netstate_dedicated())
         return;
     world_boss_support_test_turn(); /* (test KFX_WORLD_BOSSCAST: possession's support spells) */
     const PlayerNumber me = my_player_number;
@@ -7520,7 +7520,7 @@ static void wb_overlays_draw(void)
     wb_ov_kind = 0;
     wb_ov_panel[2] = 0;
     wb_ov_btn[2] = 0;
-    if (!world_mode_active() || netstate_dedicated())
+    if (!world_endless_active() || netstate_dedicated())
         return;
     const PlayerNumber me = my_player_number;
     if ((me < 0) || (me >= PLAYERS_MAX))

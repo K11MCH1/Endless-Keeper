@@ -56,7 +56,7 @@ extern "C" {
 
 static TbBool wfx_keeper(PlayerNumber p)
 {
-    return (p >= 0) && (p < PLAYERS_MAX) && (p != PLAYER_GOOD) && (p != game.neutral_player_num) && world_mode_active();
+    return (p >= 0) && (p < PLAYERS_MAX) && (p != PLAYER_GOOD) && (p != game.neutral_player_num) && world_endless_active();
 }
 
 static long wfx_dist_slabs(const struct Coord3d *a, const struct Coord3d *b)
@@ -160,7 +160,7 @@ TbBool world_pentagram_named(const struct Thing *thing)
 
 HitPoints world_pentagram_adjust_damage(struct Thing *victim, struct Thing *attacker, HitPoints dmg)
 {
-    if (!world_mode_active() || (dmg <= 0) || !thing_exists(victim))
+    if (!world_endless_active() || (dmg <= 0) || !thing_exists(victim))
         return dmg;
     long pct = 100;
     /* the dealer's skills */
@@ -250,7 +250,7 @@ static long wfx_struct_pct(struct Thing *dealer, TbBool heart)
 
 HitPoints world_pentagram_heart_damage(struct Thing *heartng, struct Thing *shotng, HitPoints dmg)
 {
-    if (!world_mode_active() || (dmg <= 0) || !thing_exists(heartng))
+    if (!world_endless_active() || (dmg <= 0) || !thing_exists(heartng))
         return dmg;
     long pct = 100 + wfx_struct_pct(wfx_shot_dealer(shotng), true);
     if (wfx_keeper(heartng->owner))
@@ -260,7 +260,7 @@ HitPoints world_pentagram_heart_damage(struct Thing *heartng, struct Thing *shot
 
 HitPoints world_pentagram_door_damage(struct Thing *doortng, struct Thing *shotng, HitPoints dmg)
 {
-    if (!world_mode_active() || (dmg <= 0) || !thing_exists(doortng))
+    if (!world_endless_active() || (dmg <= 0) || !thing_exists(doortng))
         return dmg;
     struct Thing *dealer = wfx_shot_dealer(shotng);
     long pct = 100 + wfx_struct_pct(dealer, false);
@@ -286,7 +286,7 @@ HitPoints world_pentagram_door_damage(struct Thing *doortng, struct Thing *shotn
 
 HitPoints world_pentagram_max_health(const struct Thing *thing, HitPoints max_health)
 {
-    if (!world_mode_active() || !wfx_keeper(thing->owner))
+    if (!world_endless_active() || !wfx_keeper(thing->owner))
         return max_health;
     long pct = 100 + FX(thing->owner, WFX_HEALTH_PCT);
     if (FX(thing->owner, WFX_RENOWN) && world_pentagram_named(thing))
@@ -298,7 +298,7 @@ HitPoints world_pentagram_max_health(const struct Thing *thing, HitPoints max_he
 
 long world_pentagram_speed(const struct Thing *thing, long speed)
 {
-    if (!world_mode_active() || !wfx_keeper(thing->owner))
+    if (!world_endless_active() || !wfx_keeper(thing->owner))
         return speed;
     const PlayerNumber p = thing->owner;
     long pct = 100 + FX(p, WFX_WALK_PCT);
@@ -323,7 +323,7 @@ long world_pentagram_speed(const struct Thing *thing, long speed)
 
 GoldAmount world_pentagram_pay(const struct Thing *thing, GoldAmount pay)
 {
-    if (!world_mode_active() || !wfx_keeper(thing->owner))
+    if (!world_endless_active() || !wfx_keeper(thing->owner))
         return pay;
     if (world_reaper_is(thing))
         return 0; /* the Reaper takes no pay */
@@ -337,7 +337,7 @@ GoldAmount world_pentagram_pay(const struct Thing *thing, GoldAmount pay)
 
 GoldAmount world_pentagram_training_cost(const struct Thing *thing, GoldAmount cost)
 {
-    if (!world_mode_active() || !wfx_keeper(thing->owner))
+    if (!world_endless_active() || !wfx_keeper(thing->owner))
         return cost;
     return cost * max(10L, 100L + FX(thing->owner, WFX_TRAINING_FEE_PCT)) / 100;
 }
@@ -345,14 +345,14 @@ GoldAmount world_pentagram_training_cost(const struct Thing *thing, GoldAmount c
 /** The Heart's most health: Iron Heart, the minors. */
 HitPoints world_pentagram_heart_max(const struct Thing *heartng, HitPoints base)
 {
-    if (!world_mode_active() || !thing_exists(heartng) || !wfx_keeper(heartng->owner))
+    if (!world_endless_active() || !thing_exists(heartng) || !wfx_keeper(heartng->owner))
         return base;
     return (HitPoints)min((int64_t)INT32_MAX, (int64_t)base * (100 + FX(heartng->owner, WFX_HEART_HP_PCT)) / 100);
 }
 
 HitPoints world_pentagram_door_max(const struct Thing *doortng, HitPoints base)
 {
-    if (!world_mode_active() || !thing_exists(doortng) || !wfx_keeper(doortng->owner))
+    if (!world_endless_active() || !thing_exists(doortng) || !wfx_keeper(doortng->owner))
         return base;
     return (HitPoints)min((int64_t)INT32_MAX, (int64_t)base * (100 + FX(doortng->owner, WFX_DOOR_HP_PCT)) / 100);
 }
@@ -427,7 +427,7 @@ static void wfx_refresh_creatures(PlayerNumber p)
 
 void world_pentagram_turn(void)
 {
-    if (!world_mode_active())
+    if (!world_endless_active())
         return;
     world_pentagram_marks_turn(); /* Night Sentinels, Siege Maps */
     for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)

@@ -900,7 +900,7 @@ static TbBool world_creature_cracks_ice(const struct Thing *thing)
 
 static void ice_schedule_refreeze(MapSlabCoord slb_x, MapSlabCoord slb_y, GameTurn freeze_at)
 {
-    if (!world_mode_active() || (world_biome_at_engine_slab(slb_x, slb_y) != WgB_Frozen))
+    if (!world_uses_endless_rules() || (world_biome_at_engine_slab(slb_x, slb_y) != WgB_Frozen))
         return;
     int free_slot = -1;
     for (int i = 0; i < ice_refreeze_count; i++)
@@ -1046,7 +1046,7 @@ void world_ice_heavy_step(const struct Thing *thing)
 
 void world_ice_turn(void)
 {
-    if (netstate_is_client() || !world_mode_active()) /* mp: server */
+    if (netstate_is_client() || !world_uses_endless_rules()) /* mp: server */
         return;
     const GameTurn now = get_gameturn();
 

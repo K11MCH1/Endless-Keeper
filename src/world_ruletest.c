@@ -33,6 +33,7 @@
 #include "scrcapt.h"
 #include "custom_sprites.h"
 #include "world_colours.h"
+#include "frontmenu_ingame_tabs.h"
 #include "frontmenu_ingame_map.h"
 #include <ctype.h>
 #include <math.h>
@@ -65,6 +66,8 @@
 #include "power_process.h"
 #include "map_events.h"
 #include "net_game.h"
+#include "net_main.h"
+#include "world_debug_menu.h"
 #include "frontmenu_ingame_evnt.h"
 #include "net_state.h"
 #include "net_playout.h"
@@ -141,6 +144,11 @@
 #include "world_consecrate.h"
 #include "config_strings.h"
 #include "world_game_rules.h"
+#include "dm_lobby.h"
+#include "world_dm_arena.h"
+#include "world_creature_window.h"
+#include "world_imp_heal.h"
+#include "engine_camera.h"
 #include "world_keeper_panel.h"
 #include "world_trade.h"
 #include "world_circles.h"
@@ -187,6 +195,9 @@
 #include "world_level_window.h"
 #include "world_seek.h"
 #include "world_social.h"
+#include "player_profile.h"
+#include "player_card.h"
+#include "online_client.h"
 #include "world_caretaker.h"
 #include "post_inc.h"
 
@@ -693,6 +704,323 @@ static void rt_archipelago_server(void)
     rt_check("coasts", crossings >= 250 && water * 2 > samples && water * 4 < samples * 3,
         "%d coast crossings, %d of %d samples are water", crossings, water, samples);
     rt_done();
+}
+
+/* Check actual map exploration for every player, independently of
+ * the lobby preview, player colour and current camera position. */
+static void rt_dm_exploration(void)
+{
+    const struct DmArena *a = dm_current_arena();
+    if (!a) return;
+    const TbBool show = dm_resources_shown(&dm_room.rules);
+    int portals = 0, hidden = 0, deposits = 0, fogged = 0;
+    for (int y = 0; y < a->side; ++y)
+        for (int x = 0; x < a->side; ++x) {
+            MapSlabCoord sx, sy;
+            if (!world_engine_slab(8+a->left+x,8+a->top+y,&sx,&sy)) continue;
+            const SlabKind k = get_slabmap_block(sx,sy)->kind;
+            if (k != SlbT_ENTRANCE && k != SlbT_GOLD && k != SlbT_DENSEGOLD && k != SlbT_GEMS) continue;
+            for (int i = 0; i < dm_room.roster.count; ++i) {
+                const TbBool seen = subtile_revealed(slab_subtile_center(sx),slab_subtile_center(sy),dm_player(i));
+                if (k == SlbT_ENTRANCE) { ++portals; hidden += !seen; }
+                else { ++deposits; fogged += !seen; }
+            }
+        }
+    rt_check("reveal",show == dm_resources_shown(NULL) && portals && (show ? !hidden && !fogged :
+        hidden && (!deposits || fogged)), "show %d: fog covers %d/%d portal and %d/%d valuable slabs across all seats",
+        show,hidden,portals,fogged,deposits);
+}
+
+/* Inspect the running game after the loading barrier and Heart animation. */
+/* A host or guest who used cheats in another mode must have no extra
+   permissions here. Probe the live permission check, then restore the prefs. */
+static void rt_dm_cheats(void)
+{
+    struct UserState *host = get_user_state(SERVER_ID);
+    const uint32_t saved = host->prefs[UPref_Cheats];
+    host->prefs[UPref_Cheats] = 1;
+    int allowed = user_cheats_allowed(SERVER_ID);
+    int humans = 0;
+    for (int i = 0; i < dm_room.roster.count; ++i) {
+        if (dm_room.roster.member[i].bot) continue;
+        const PlayerNumber p = dm_player(i);
+        const NetUserId user = get_player_primary_user(get_player(p));
+        if (user < 0 || user >= MAX_NET_USERS) continue;
+        struct UserState *state = get_user_state(user);
+        const uint32_t pref = state->prefs[UPref_Cheats];
+        state->prefs[UPref_Cheats] = 1;
+        allowed += user_cheats_allowed(user) || world_debug_player_sees_all(p);
+        state->prefs[UPref_Cheats] = pref;
+        ++humans;
+    }
+    host->prefs[UPref_Cheats] = saved;
+    rt_check("cheats",humans && !allowed,"server and human seats (%d), %d grants with cheats requested",humans,allowed);
+    if (!netstate_dedicated()) {
+        lbKeyOn[KC_F9] = 1;
+        world_debug_menu_inputs();
+        lbKeyOn[KC_F9] = 0;
+        rt_check("fogkey",!world_debug_fog_off,"F9 leaves fog enabled");
+    }
+}
+
+/* Run the mining calculation on private slabs so the test also exercises the
+ * last-hit remainder. Gems give a per-hit amount and keep their health. */
+static long rt_dm_yield(const struct Thing *imp, SlabKind kind)
+{
+    struct SlabMap slab = {.kind = kind, .owner = game.neutral_player_num};
+    slab.health = game.block_health[get_slab_kind_stats(kind)->block_health_index];
+    const long damage = calculate_damage_did_to_slab_with_single_hit(imp,&slab);
+    if (damage <= 0 || slab.health <= 0 || slab.health > 1000) return -1;
+    const TbBool renewable = slab_kind_is_indestructible(kind);
+    long total = 0;
+    do {
+        if (!renewable) slab.health -= damage;
+        total += world_rules_gold(imp->owner,calculate_gold_digged_out_of_slab_with_single_hit(damage,&slab));
+    } while (!renewable && slab.health > 0);
+    return total;
+}
+
+static TbBool rt_dm_research(const struct Dungeon *d, TbBool classic)
+{
+    if (!classic) {
+        for (int j = 0; j < d->research_num; ++j)
+            if (!world_dm_research_info(&d->research[j])) return false;
+        return true;
+    }
+    const struct Dungeon *first = get_dungeon(dm_player(0));
+    if (!d->research_num || d->research_num != first->research_num ||
+        memcmp(d->research,first->research,d->research_num * sizeof(d->research[0]))) return false;
+    TbBool training = false;
+    for (int j = 0; j < d->research_num; ++j) {
+        const struct ResearchVal *entry = &d->research[j];
+        if (entry->rtyp == RsCat_Trap || entry->rtyp == RsCat_Door) return false;
+        if (entry->rtyp == RsCat_Room && entry->rkind == RoK_TRAINING && entry->req_amount == 1000)
+            training = true;
+    }
+    const int alarm = get_id(trap_desc,"ALARM"), wood = get_id(door_desc,"WOOD");
+    return training && d->research[0].rtyp == RsCat_Power && d->research[0].rkind == PwrK_HAND &&
+        d->research[0].req_amount == 250 && alarm > 0 && wood > 0 &&
+        !!(d->mnfct_info.trap_build_flags[alarm] & MnfBldF_Manufacturable) ==
+            !!world_rules_item_on(world_game_rules_item_find(WgrI_Trap,"ALARM")) &&
+        !!(d->mnfct_info.door_build_flags[wood] & MnfBldF_Manufacturable) ==
+            !!world_rules_item_on(world_game_rules_item_find(WgrI_Door,"WOOD"));
+}
+
+static void rt_deathmatch_server(void)
+{
+    static long damaged_health;
+    static int round;
+    const char *mode = getenv("KFX_DM_REPORT_TEST");
+    const TbBool report = mode && !round;
+    if (report && game.play_gameturn == 110 && !strcmp(mode,"leave")) {
+        gui_quit_game(NULL);
+        ++round;
+        return;
+    }
+    if (report && game.play_gameturn >= 110) {
+        /* Exercise the real elimination, last-team, event and report paths. */
+        if (!strcmp(mode,"touch") || !strcmp(mode,"early")) {
+            set_player_as_lost_level(get_player(dm_player(0)));
+            if (!strcmp(mode,"early") && game.play_gameturn < 720) return;
+            for (int i = 1; i < dm_room.roster.count; ++i)
+                if (dm_room.roster.member[i].bot) set_player_as_lost_level(get_player(dm_player(i)));
+        } else {
+            for (int i = 1; i < dm_room.roster.count; ++i)
+                if (dm_room.roster.member[i].team != dm_room.roster.member[0].team)
+                    set_player_as_lost_level(get_player(dm_player(i)));
+        }
+        ++round;
+        return;
+    }
+    // AI keepers can spend gold on the very first playable turn. Remote humans
+    // take their seats later, when the loading barrier opens.
+    if (game.play_gameturn == 0 || game.play_gameturn == 3) {
+        const TbBool bots = game.play_gameturn == 0;
+        const struct DmRoster *roster = &dm_room.roster;
+        const struct WgOptions *settings = &dm_room.rules.generation;
+        int correct = 0, checked = 0;
+        for (int i = 0; i < roster->count; ++i) {
+            if (!!roster->member[i].bot != bots) continue;
+            ++checked;
+            const int multiplier = bots && !dm_rules_classic(&dm_room.rules) ? 2 : 1;
+            const int gold = dm_start_resource(settings,WoMoney,0) * multiplier;
+            const int imps = dm_start_resource(settings,WoImps,0) * multiplier;
+            const struct Dungeon *d = get_dungeon(dm_player(i));
+            if (d->total_money_owned == gold && d->num_active_diggers == imps) ++correct;
+            else SYNCLOG("Deathmatch test: seat %d has %ld gold and %d workers, expected %d and %d",
+                i,(long)d->total_money_owned,(int)d->num_active_diggers,gold,imps);
+        }
+        if (checked) rt_check(bots ? "ai_resources" : "resources",correct == checked,
+            "%d of %d correct starting gold and workers",correct,checked);
+    }
+    if (game.play_gameturn == 25) {
+        if (!netstate_dedicated()) set_menu_mode(GMnu_QUERY);
+        struct Thing *heart = find_players_dungeon_heart(dm_player(0));
+        if (thing_exists(heart)) {
+            heart->health -= 200;
+            heart->last_turn_damaged = game.play_gameturn;
+            damaged_health = heart->health;
+        }
+    }
+    if (game.play_gameturn != 100) return;
+    rt_dm_cheats();
+    const struct DmRoster *r = &dm_room.roster;
+    int hearts = 0, factions = 0, errors = 0, seated = 0, workers = 0, portals = 0;
+    const TbBool classic = dm_rules_classic(&dm_room.rules);
+    int limits = 0, queues = 0;
+    for (int i = 0; i < r->count; ++i) {
+        const PlayerNumber p = dm_player(i);
+        const struct Thing *heart = find_players_dungeon_heart(p);
+        if (thing_exists(heart)) {
+            int64_t x, y;
+            world_slab_to_world(subtile_slab(heart->mappos.x.stl.num),subtile_slab(heart->mappos.y.stl.num),&x,&y);
+            if (x == 8 + WG_CHUNK * dm_room.arena.seats[i].cx &&
+                y == 8 + WG_CHUNK * dm_room.arena.seats[i].cy && heart->owner == p) ++hearts;
+            const MapSlabCoord hx = subtile_slab(heart->mappos.x.stl.num), hy = subtile_slab(heart->mappos.y.stl.num);
+            for (int dir = -1; dir <= 1; dir += 2) {
+                const struct SlabMap *slb = get_slabmap_block(hx+dir*6,hy);
+                if (slb->kind == SlbT_ENTRANCE && room_exists(room_get(slb->room_index))) {
+                    ++portals;
+                    break;
+                }
+            }
+        }
+        const struct Dungeon *d = get_dungeon(p);
+        if (d->max_creatures_attracted == (classic ? 200 : 30)) ++limits;
+        if (rt_dm_research(d,classic)) ++queues;
+        const ThingModel worker = get_players_special_digger_model(p);
+        if (worker > 0 && d->num_active_diggers && d->owned_creatures_of_model[worker]) ++workers;
+        else SYNCLOG("Deathmatch test: seat %d, player %d missing worker %d",i,(int)p,(int)worker);
+        if (!!world_undead_player(p) == (r->member[i].faction == WgrF_Undead)) ++factions;
+        if (r->member[i].progress == 100 &&
+            (get_player_primary_user(get_player(p)) >= 0) == !r->member[i].bot) ++seated;
+        for (int j = 0; j < i; ++j)
+            if (!!players_are_mutual_allies(p,dm_player(j)) != (r->member[i].team == r->member[j].team)) ++errors;
+    }
+    rt_check("roster",dm_room.active && r->count >= 2 && r->count == dm_live_realms() &&
+        !dm_room.loading && seated == r->count,"%d of %d players loaded in assigned roles",seated,r->count);
+    rt_check("workers",workers == r->count,"%d of %d dungeons with active diggers",workers,r->count);
+    rt_check("starts",hearts == r->count,"%d of %d Hearts in chosen dungeons",hearts,r->count);
+    rt_check("portals",portals == r->count,"%d of %d starts with portals",portals,r->count);
+    const struct DmArena *a = dm_current_arena();
+    int border = 0;
+    if (a) {
+        const int l = 8+a->left, t = 8+a->top;
+        for (int i = 0; i < a->side; ++i) {
+            const int xs[] = {l,l+a->side-1,l+i,l+i}, ys[] = {t+i,t+i,t,t+a->side-1};
+            for (int e = 0; e < 4; ++e) {
+                MapSlabCoord sx, sy;
+                if (world_engine_slab(xs[e],ys[e],&sx,&sy) && get_slabmap_block(sx,sy)->kind == SlbT_ROCK) ++border;
+            }
+        }
+        for (int corner = 0; corner <= 1; ++corner) {
+            MapSlabCoord sx, sy;
+            long ox, oy;
+            int64_t wx, wy;
+            world_parchment_centre_on(corner ? 10000 : -10000,corner ? 10000 : -10000);
+            world_parchment_view(320,240,8,&sx,&sy,&ox,&oy);
+            world_slab_to_world(sx,sy,&wx,&wy);
+            rt_check(corner ? "lower_right" : "upper_left",
+                wx == l+corner*(a->side-40) && wy == t+corner*(a->side-30) && !ox && !oy,
+                "map origin %ld,%ld",(long)wx,(long)wy);
+        }
+        world_parchment_centre_on(8,8);
+        MapCoord px, py;
+        MapSlabCoord left, top;
+        set_view_position(&px,&py,0,INT32_MAX);
+        rt_check("camera",world_engine_slab(l,t,&left,&top) && coord_slab(px) == left &&
+            coord_slab(py) == top+a->side-1,"camera stops at the arena edges");
+    }
+    rt_check("bounds",a && border == 4*a->side,"%d rock edge checks",border);
+    rt_check("circles",!world_endless_active() && world_circle_at_world(10000,10000) == 1 &&
+        world_circle_of_distance(10000) == 1,"no Endless progression");
+    rt_check("factions",factions == r->count,"%d of %d factions",factions,r->count);
+    rt_check("teams",errors == 0,"%d incorrect alliances",errors);
+    const TbBool fire = dm_general_on(&dm_room.rules,DmFriendlyFire);
+    const TbBool assist = dm_general_on(&dm_room.rules,DmAllowAssist);
+    int damage_errors = 0;
+    for (int i = 1; i < r->count; ++i) {
+        const struct Thing *heart = find_players_dungeon_heart(dm_player(i));
+        const TbBool protect = !fire && r->member[i].team == r->member[0].team;
+        if (world_truce_no_harm(heart,1,dm_player(0)) != protect ||
+            world_truce_spares_shot(heart,dm_player(0)) != protect ||
+            world_truce_area_spares(heart,dm_player(0)) != protect) ++damage_errors;
+    }
+    if (!netstate_dedicated()) {
+        unsigned shown = 0;
+        for (int k = 0; k < r->count; ++k) {
+            const int p = world_info_panel_player(k), i = dm_seat(p);
+            if (i < 0) continue;
+            uint8_t expected[3], actual[3];
+            dm_colour_rgb(r->member[i].colour,dm_shade(i),expected);
+            if (world_display_colour_rgb(p,actual,actual+1,actual+2) && !memcmp(expected,actual,3))
+                shown |= 1u << i;
+        }
+        rt_check("query",shown == (1u << r->count)-1,"matching keeper colours, seat mask %x",shown);
+    }
+    rt_dm_exploration();
+    const PlayerNumber host = dm_player(0);
+    const struct Thing *home = find_players_dungeon_heart(host);
+    int hidden_hearts = 0, known_hearts = 0, revealed_hearts = 0;
+    for (int i = 1; i < r->count && thing_exists(home); ++i) {
+        const PlayerNumber observer = dm_player(i);
+        if (!r->member[i].bot || thing_revealed(home, observer)) continue;
+        ++hidden_hearts;
+        if (thing_exists(world_keeper_ai_known_heart(observer,host))) ++known_hearts;
+        struct Map *tile = get_map_block_at(home->mappos.x.stl.num,home->mappos.y.stl.num);
+        const struct Map saved = *tile;
+        reveal_map_block(tile,observer);
+        if (world_keeper_ai_known_heart(observer,host) == home) ++revealed_hearts;
+        *tile = saved;
+    }
+    rt_check("fog",known_hearts == (classic ? 0 : hidden_hearts) && revealed_hearts == hidden_hearts,
+        "%d of %d AI see host Heart through fog, %d after discovery",known_hearts,hidden_hearts,revealed_hearts);
+    // From turn 25 to 100 KeeperFX heals nine times. Endless is still on cooldown.
+    const long healed = thing_exists(home) ? home->health - damaged_health : -1;
+    rt_check("healing",healed == (classic ? 36 : 0),"Heart recovered %ld health",healed);
+    rt_check("limit",limits == r->count,"%d of %d keeper limits",limits,r->count);
+    rt_check("research",queues == r->count,"%d of %d research queues",queues,r->count);
+    rt_check("training",world_rules_train_xp(host,100) == (classic ? 100 : 1000),
+        "100 base training XP gives %ld",world_rules_train_xp(host,100));
+    struct Thing *imp = thing_get(get_dungeon(host)->digger_list_start);
+    struct CreatureControl *ctrl = creature_control_get_from_thing(imp);
+    if (!creature_control_invalid(ctrl)) {
+        const long before = ctrl->exp_points;
+        world_imp_mined_gold_for(imp,1);
+        rt_check("mining",classic ? ctrl->exp_points == before && !world_imp_heal_applies(imp) : ctrl->exp_points > before,
+            "classic %d, mining XP %ld -> %ld",classic,before,(long)ctrl->exp_points);
+    } else rt_check("mining",false,"missing digger");
+    if (classic && !netstate_dedicated()) {
+        rt_check("classic_ui",world_test_classic_windows_closed() &&
+            !object_is_clickable_by_player(find_players_dungeon_heart(host),host),
+            "room and Heart actions stay closed");
+    }
+    rt_check("training_cap",!classic || world_creature_level_cap(host) == CREATURE_MAX_LEVEL,
+        "classic %d, training cap %d",classic,world_creature_level_cap(host));
+    rt_check("ruleset",classic == dm_classic_active() && classic != world_leveling_on(host,0) &&
+        classic != world_leveling_on(host,1) && classic != world_workshop_room_rules(host) &&
+        (netstate_dedicated() || classic != world_creature_window_used()),
+        "classic %d, library %d, workshop %d, creature window %d, unlimited gold %d",classic,
+        world_leveling_on(host,0),world_workshop_room_rules(host),world_creature_window_used(),world_rules_gold_unlimited(host));
+    if (thing_exists(imp)) {
+        const long seam = rt_dm_yield(imp,SlbT_GOLD), dense = rt_dm_yield(imp,SlbT_DENSEGOLD);
+        const long gems = rt_dm_yield(imp,SlbT_GEMS);
+        rt_check("dm_gold",!world_rules_gold_unlimited(host) && seam == 1024 && dense == 3072 && gems == 8 &&
+            slab_kind_is_indestructible(SlbT_GEMS) && get_slab_kind_stats(SlbT_GEMS)->gold_held == 174,
+            "classic %d, finite seams %d, gold %ld, dense %ld, gems per hit %ld",classic,
+            !world_rules_gold_unlimited(host),seam,dense,gems);
+        struct Thing *pile = create_gold_pile(&imp->mappos,game.neutral_player_num,237);
+        const long initial = thing_exists(pile) ? pile->valuable.gold_stored : 0;
+        const long combined = thing_exists(pile) && add_gold_to_pile(pile,331) ? pile->valuable.gold_stored : 0;
+        rt_check("dm_pile",initial == 237 && combined == 568 && gold_object_typical_value(pile) == 200 &&
+            game.conf.rules[game.neutral_player_num].gameplay.gold_pile_maximum == 1024,
+            "dropped %ld, after adding 331 got %ld",initial,combined);
+        if (thing_exists(pile)) delete_thing_structure(pile,0);
+    }
+    rt_check("friendly_fire",world_friendly_fire() == fire && !damage_errors,
+        "friendly fire %d, %d damage policy errors",(int)fire,damage_errors);
+    rt_check("assist",computer_assistant_allowed() == assist,"allow computer assist %d",(int)assist);
+    if (!report) rt_done();
 }
 
 /* Exercise a real Create World draft, including generation fields past the
@@ -1614,6 +1942,69 @@ static void rt_load_server(void)
     rt_fingerprint(PLAYER0, fp, sizeof(fp));
     rt_check("loaded", true, "the save loaded; at turn %lu: %s", (unsigned long)game.play_gameturn, fp);
     rt_value("fingerprint", "%s", fp);
+    rt_done();
+}
+
+/* Open Social with KFX_WORLD_SOCIALTEST=30p. Exercise the actual profile
+ * button in both direct and built-in games and verify what the player sees. */
+static void rt_profiles(void)
+{
+    if (netstate_dedicated()) { rt_done(); return; }
+    static long first = -1;
+    if (first < 0) first = (long)game.play_gameturn;
+    if ((long)game.play_gameturn-first < 78) return;
+    rt_check("social",profile_visible(),"Social opens the local player profile");
+    const struct Career *db = profile_read();
+    const uint64_t id = world_career_id();
+    const struct CareerEntry *row = NULL;
+    int copies = 0;
+    if (db) for (uint32_t i = 0; i < db->count; ++i) {
+        const struct CareerEntry *e = &db->rows[i];
+        if (e->result == CareerWorld && e->id == id && e->self == my_player_number) {
+            row = e;
+            ++copies;
+        }
+    }
+    rt_check("unique",id && copies == 1 && !profile_save_failed(),"saved dungeon records for this keeper %d, world ID present %d, keeper %d",
+        copies,id != 0,(int)my_player_number);
+    const struct WorldPlayerStats *stats = world_player_stats(my_player_number);
+    rt_check("progress",row && row->seconds && row->world.hearts >= stats->hearts &&
+        row->world.heroes >= stats->heroes_killed && row->world.level >= (unsigned)world_player_level(my_player_number),
+        "recorded at least the observed level and kills, time %u",row ? row->seconds : 0);
+    const struct PlayerCard *card = world_player_card(my_player_number);
+    rt_check("card",card && db && card->id == (uint32_t)db->id && card->frames && card->worlds.count &&
+        card->worlds.count+card->matches.count == db->count && !world_player_card(PLAYER_NONE),
+        "shared summary belongs to this player, has a portrait and counts all records");
+    if (db) rt_value("entries","%u",db->count);
+    rt_done();
+}
+
+/* Read the public card the Social list or match report will actually open.
+ * Run only on a client signed into a disposable loopback service. */
+static void rt_online_client(void)
+{
+    static uint64_t first;
+    if (!first) first = SDL_GetTicks();
+    if (dm_room.loading || my_player_number >= PLAYERS_COUNT) return;
+    const struct PlayerCard *me = world_player_card(my_player_number);
+    if (!me && SDL_GetTicks()-first < 12000) return;
+    rt_check("signed",online_loopback() && online.joined && online_has_session() && online.me.id[0],
+        "playing through a local Online assignment");
+    rt_check("identity",me && me != player_card_local() && me->id == online.me.card.id &&
+        me->version && me->frames == online.me.card.frames && me->date == online.me.card.date,
+        "the signed-in player's card and portrait are shown");
+    if (dm_room.active) {
+        const struct PlayerCard *other = dm_player_card(1-dm_room.self);
+        rt_check("opponent",dm_room.online && dm_room.roster.count == 2 && dm_room.humans == 3 &&
+            me && other && other->id != me->id && other->id == online.opponent.card.id && !dm_player_card(2),
+            "two authenticated humans and no profile for another seat");
+    } else {
+        int invalid = 0;
+        for (PlayerNumber p = 0; p < PLAYERS_COUNT; ++p)
+            if (world_player_card(p) && !world_player_is_human(p)) ++invalid;
+        rt_check("human",invalid == 0 && !world_player_card(PLAYER_NONE),
+            "no AI or empty seat has a player profile");
+    }
     rt_done();
 }
 
@@ -17035,12 +17426,15 @@ static const struct RtScenario rt_scenarios[] = {
     {"siegeroles", rt_siegeroles_server, NULL, NULL},
     {"wild", rt_wild_server, NULL, rt_wild_spawned},
     {"archipelago", rt_archipelago_server, NULL, NULL},
+    {"deathmatch", rt_deathmatch_server, NULL, NULL},
     {"customworld", rt_customworld_server, NULL, NULL},
     {"gemcircles", rt_gemcircles_server, NULL, NULL},
     {"biome", rt_biome_server, rt_biome_client, NULL},
     {"workshop", rt_workshop_server, NULL, NULL},
     {"levels", rt_levels_server, NULL, NULL},
     {"names", rt_names_server, rt_names_client, NULL},
+    {"profiles", rt_profiles, rt_profiles, NULL},
+    {"online", NULL, rt_online_client, NULL},
     {"save", rt_save_server, NULL, NULL},
     {"lights", rt_lights_server, NULL, NULL},
     {"load", rt_load_server, rt_load_client, NULL},

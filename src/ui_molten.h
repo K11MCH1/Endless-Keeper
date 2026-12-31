@@ -45,6 +45,9 @@ void um_card(struct UiCanvas *c, const struct UmStyle *st, float x0, float y0, f
 /** A button with its label in the book face (`px` its size, made smaller to fit). */
 void um_button(struct UiCanvas *c, const struct UmStyle *st, float x0, float y0, float x1, float y1, int kind, int state,
     float px, const char *label);
+/** Same button with an explicit corner radius in pixels for layouts with a shared grid. */
+void um_button_radius(struct UiCanvas *c, const struct UmStyle *st, float x0, float y0, float x1, float y1, int kind,
+    int state, float px, const char *label, float radius);
 /** A tab: the chosen one lit. */
 void um_tab(struct UiCanvas *c, const struct UmStyle *st, float x0, float y0, float x1, float y1, TbBool chosen,
     TbBool hot, float px, const char *label);
@@ -68,6 +71,8 @@ const unsigned char *um_icon(long spr_idx, int *w, int *h);
 /** Draws it in the box (x0, y0)-(x1, y1) as large as `fill` of the box allows, at a whole number of its pixels when that
  *  is near (kept sharp), in the middle, its pixels brighter by `gain` (1: as they are). */
 void um_icon_draw(struct UiCanvas *c, long spr_idx, float x0, float y0, float x1, float y1, float fill, float gain);
+void um_icon_draw_tinted(struct UiCanvas *c, long spr_idx, float x0, float y0, float x1, float y1, float fill, float gain,
+    const unsigned char *rgb);
 /** The modern tick (the message boxes' close; the user, 2026-12-06: "Modernize the check mark"): a smooth gold check
  *  stroke with round ends and a soft shadow, `size` pixels across, centred on (cx, cy); hot brighter, pressed lower and
  *  darker. */

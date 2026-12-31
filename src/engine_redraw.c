@@ -109,6 +109,7 @@
 #include <math.h>
 #include "world_migrate.h"
 #include "world_ping.h"
+#include "dm_lobby.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -1228,6 +1229,8 @@ TbBool keeper_screen_redraw(void)
         }
         if (game.lion_scene && world_mode_active())
             lion_show();
+        else if (dm_room.loading && world_loading_draw())
+            set_pointer_graphic_none();
         else if (world_faction_pick_open())
         {
             /* Endless: while choosing a faction before dungeon creation, the joiner has no seat or loaded world yet.
@@ -1253,7 +1256,10 @@ TbBool keeper_screen_redraw(void)
             }
             world_loading_world_shown(); /* (endless: the world's first frame: its loading screen goes) */
             world_curtain_picture_gone();
-            redraw_display();
+            dm_result_prepare();
+            if (dm_report_open()) RendererClearScreen(0);
+            else redraw_display();
+            dm_result_draw();
         }
         local_observer_rendering = false;
         game_frameshots();

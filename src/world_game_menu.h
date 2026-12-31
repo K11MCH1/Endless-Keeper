@@ -37,6 +37,13 @@ void world_game_menu_prewarm(void);
 void world_game_menu_draw(void);
 /** Its input, first in get_inputs: true while it is open (it takes the mouse and the keys). */
 TbBool world_game_menu_inputs(void);
+TbBool dm_result_inputs(void);
+TbBool dm_result_visible(void);
+TbBool dm_report_open(void);
+TbBool dm_report_bar_at(long x, long y);
+TbBool dm_hold_frame(void);
+void dm_result_prepare(void);
+void dm_result_draw(void);
 
 /* The main menu's Options (FeSt_FEOPTIONS in the modern look) */
 TbBool world_game_menu_front_open(void);

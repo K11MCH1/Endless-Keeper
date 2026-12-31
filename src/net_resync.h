@@ -31,6 +31,8 @@ void animate_resync_progress_bar(int current_phase, int total_phases);
 void resync_game(void);
 TbBool apply_recorded_resync(const char *message_buffer, size_t message_size);
 char *build_resync_game_data(size_t *full_resync_len);
+/* No game state or logging, also safe on a compression thread. */
+char *pack_resync_data(uint32_t generation, const void *buffer, size_t total_length, size_t *message_size);
 char *encode_resync_message(const void *buffer, size_t total_length, size_t *message_size);
 
 void intentional_desync();

@@ -110,6 +110,7 @@
 #include "world_undead.h"
 #include <limits.h>
 #include "world_keepsake.h"
+#include "dm_report.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -2554,6 +2555,7 @@ short creature_leaves(struct Thing *creatng)
     {
         struct Dungeon* dungeon = get_dungeon(creatng->owner);
         dungeon->total_creatures_left++;
+        dm_creature_lost(creatng,PLAYER_NONE);
         struct CreatureModelConfig* crconf = creature_stats_get_from_thing(creatng);
         apply_anger_to_all_players_creatures_excluding(creatng->owner, crconf->annoy_others_leaving, AngR_Other, creatng);
         if (world_defectors_leaving(creatng)) /* endless worlds: another keeper may take it in (Defectors) */

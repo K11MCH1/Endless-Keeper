@@ -836,7 +836,7 @@ __attribute__((visibility("default"))) void Java_org_keeperrecomped_game_GameAct
 #endif
 
 /** The keyboard's height on the game's screen (0: none; test switch KFX_CHATBOX_IME=<percent of the height>). */
-static long cb_keyboard_px(void)
+long chat_keyboard_height(TbBool typing)
 {
     static int test = -1;
     if (test < 0)
@@ -845,7 +845,7 @@ static long cb_keyboard_px(void)
         test = (v != NULL) ? clamp(atoi(v), 0, 80) : 0;
     }
     if (test > 0)
-        return cb_typing() ? (long)MyScreenHeight * test / 100 : 0;
+        return typing ? (long)MyScreenHeight * test / 100 : 0;
     const int covered = cb_ime_covered, view_h = cb_ime_view_h;
     if ((covered <= 0) || (view_h <= 0))
         return 0;
@@ -869,7 +869,7 @@ static TbBool cb_touch_ui(void)
  *  above a message dialog; the two never show together, see chat_box_turn), above the keyboard while one is up. */
 static long cb_bottom(void)
 {
-    const long kb = cb_keyboard_px();
+    const long kb = chat_keyboard_height(cb_typing());
     return max(64L, (long)ui_safe_bottom_edge() - kb);
 }
 

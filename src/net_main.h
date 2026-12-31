@@ -168,6 +168,8 @@ enum NetMessageType {
     NETMSG_ROLES,            /* endless servers: each seat's name and role colour, for chat (server_roles.c, 2026-11-10) */
     NETMSG_HELLHOUND_CHAT,   /* Private Hellhound channel, routed to accepted members only */
     NETMSG_WORLD_PING,       /* Targeted Endless map signal */
+    NETMSG_PROFILE,          /* Optional public player card, outside the world state */
+    NETMSG_ARENA,            /* Assigned matches only. No direct client result submissions. */
 };
 
 enum NetConnectionRole {

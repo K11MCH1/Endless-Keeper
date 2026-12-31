@@ -57,6 +57,8 @@ void resolve_placeholders(void);
 void hand_waiting_placeholders_to_ai(void);
 void seat_network_user(NetUserId user, PlayerNumber plyr_idx, const UserPreferences seat_prefs);
 /** Thin-client play: opens this running single-player endless world to the network (Open to LAN). */
+void network_dm_finish(void);
+TbBool network_dm_promote(int player, const char *data, size_t len);
 TbBool network_open_running_game(void);
 /** An endless save was loaded outside a network game: a world saved while it served plays on in single player. */
 void network_after_save_loaded(void);
@@ -71,6 +73,7 @@ void build_local_user_preferences(UserPreferences prefs);
 void apply_user_preferences(NetUserId user, const UserPreferences prefs, unsigned char flags);
 void apply_local_user_preferences(NetUserId user, unsigned char flags);
 void apply_user_start_tendencies(NetUserId user);
+TbBool game_cheats_locked(void);
 TbBool user_cheats_allowed(NetUserId user);
 TbBool computer_assistant_allowed(void);
 TbBool game_censorship_enabled(void);

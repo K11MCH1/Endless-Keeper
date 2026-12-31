@@ -65,6 +65,7 @@
 #include "sounds.h"
 #include "world_outpost.h"
 #include "world_stream.h"
+#include "world_deathmatch.h"
 #include "net_state.h"
 #include "world_progress.h"
 #include "world_pentagram_hooks.h"
@@ -101,7 +102,7 @@ void world_workshop_setting_turn(void)
 {
     if (netstate_thin_mode() && netstate_is_client()) /* mp: D66 */
         return; /* (the server's comes with its game state) */
-    const uint8_t classic = world_workshop_purchases ? 0 : 1;
+    const uint8_t classic = world_workshop_purchases && !dm_classic_active() ? 0 : 1;
     if (game.world_workshop_classic != classic)
     {
         game.world_workshop_classic = classic;
@@ -116,7 +117,7 @@ TbBool world_workshop_rules(PlayerNumber p)
 
 TbBool world_workshop_room_rules(PlayerNumber p)
 {
-    if (!world_mode_active() || (p < 0) || (p >= PLAYERS_COUNT) || (p >= PLAYERS_MAX) || (p == PLAYER_GOOD) || (p == game.neutral_player_num))
+    if (!world_uses_endless_rules() || (p < 0) || (p >= PLAYERS_COUNT) || (p >= PLAYERS_MAX) || (p == PLAYER_GOOD) || (p == game.neutral_player_num))
         return false;
     return !dungeon_invalid(get_players_num_dungeon(p));
 }
@@ -197,7 +198,7 @@ TbBool world_trapdoor_ai_can_buy(PlayerNumber p, ThingClass cls, ThingModel mode
 
 TbBool world_trapdoor_sell_value(const struct Thing *thing, GoldAmount *value)
 {
-    if (!thing_exists(thing) || !world_mode_active())
+    if (!thing_exists(thing) || !world_uses_endless_rules())
         return false;
     int level = 0;
     TbBool built = true;

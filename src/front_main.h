@@ -24,6 +24,10 @@ extern "C" {
 /** The new look is on: not WINDOW_STYLE=CLASSIC, not a dedicated server. */
 TbBool front_main_modern(void);
 struct TbSprite;
+TbBool front_dm_touch(int phase, int x, int y);
+void front_dm_resume(void);
+void front_dm_waiting(void);
+void front_dm_join(const char *name, const char *address, int port);
 /** The menus' pointer sprite was set (vidmode.c): OpenGL and Vulkan draw the user's high-resolution picture in its
  *  place (not with WINDOW_STYLE=CLASSIC). */
 void front_main_pointer_picture(const struct TbSprite *spr);
@@ -38,6 +42,7 @@ int front_main_back_state(int state);
 TbBool front_main_background(void);
 /** After draw_gui: the main menu's title and buttons, or the page, painted. */
 void front_main_draw(void);
+void front_profile_poll(void);
 /** Opens Create World from the main menu (test hooks), its draft Game Rules reset. */
 void front_main_open_create_world(void);
 void front_main_seed_draft(char *saved, TbBool restore);

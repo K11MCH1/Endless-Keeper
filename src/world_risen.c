@@ -35,6 +35,7 @@
 #include "world_stream.h"
 #include "world_torture.h"
 #include "world_game_rules.h"
+#include "world_deathmatch.h"
 #include "post_inc.h"
 
 #define WRIS_CAP 4      /* of each kind a keeper may have */
@@ -70,9 +71,15 @@ TbBool world_risen_counts(PlayerNumber p, int kind, int base_needed, ThingModel 
 {
     if ((p < 0) || (p >= PLAYERS_MAX) || (kind < 0) || (kind >= WRis_Count))
         return false;
-    if (world_undead_player(p) && kind == WRis_Skeleton && !world_rules_item_on(world_undead_rule(Ur_Skeleton)))
+    if (dm_match_active() && !world_recruit_on(kind == WRis_Skeleton ? Ur_Skeleton :
+        kind == WRis_Ghost ? DmGhost : Ur_Vampire))
         return false;
-    wris_expire(p, kind);
+    if (world_undead_player(p) && kind == WRis_Skeleton && !world_recruit_on(Ur_Skeleton))
+        return false;
+    /* Respect the lobby roster in both modes. Classic uses the normal
+     * room conversion thresholds without a daily counter or extra cap. */
+    const TbBool classic = dm_classic_active();
+    if (!classic) wris_expire(p, kind);
     if (wris_n[p][kind] >= WRIS_KEEP)
         wris_drop_oldest(p, kind, 1);
     wris_at[p][kind][wris_n[p][kind]++] = game.play_gameturn;
@@ -80,14 +87,14 @@ TbBool world_risen_counts(PlayerNumber p, int kind, int base_needed, ThingModel 
     const int owned = (dungeon_invalid(dungeon) || (model <= 0) || (model >= CREATURE_TYPES_MAX)) ? 0 :
         (int)dungeon->owned_creatures_of_model[model];
     /* (a human keeper's limit is its world's Game Rules', 2026-12-10: -1 none; computer keepers keep WRIS_CAP) */
-    const int cap = world_player_is_human(p) ? world_rules_risen_cap(kind) : WRIS_CAP;
+    const int cap = classic ? -1 : (world_player_is_human(p) ? world_rules_risen_cap(kind) : WRIS_CAP);
     if ((cap >= 0) && (owned >= cap))
     {
         SYNCLOG("World risen: player %d has %d %ss (the most it may have): %d in the last day kept, none rises",
             (int)p, owned, wris_names[kind], wris_n[p][kind]);
         return false;
     }
-    const int needed = ((base_needed > 0) ? base_needed : 1) * (owned + 1);
+    const int needed = max(1,base_needed) * (classic ? 1 : owned+1);
     if (wris_n[p][kind] < needed)
     {
         SYNCLOG("World risen: player %d: %d of the %d the next %s needs (it has %d)", (int)p, wris_n[p][kind], needed,

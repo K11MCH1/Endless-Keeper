@@ -39,6 +39,8 @@ void network_spectator_finish_conversion(void);
 TbBool network_spectator_seat_open(const struct NetUser *returning);
 void network_spectator_evict_stalled_user(const struct NetUser *returning);
 void network_spectator_seat_users(void);
+int network_free_world_seats(void);
+TbBool network_seat_stalled(NetUserId user);
 TbError process_network_spectator_seat(NetUserId source, const char *buffer, size_t size);
 void network_spectator_finish_seat(void);
 void network_spectator_thin_notice(void);

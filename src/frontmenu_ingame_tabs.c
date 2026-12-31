@@ -91,6 +91,7 @@
 #include "world_side_panel.h"
 #include "world_classic_panel.h"
 #include "world_creature_window.h"
+#include "world_deathmatch.h"
 #include "world_workshop.h"
 #include "world_game_rules.h"
 #include "world_hellhound.h"
@@ -2147,6 +2148,17 @@ void gui_area_experience_button(struct GuiButton *gbtn)
         struct CreatureControl* cctrl = creature_control_get_from_thing(ctrltng);
         long points_progress = cctrl->exp_points;
         long points_required = (creature_thing_exp_to_next_level(ctrltng) << 8);
+        if (dm_match_active())
+        {
+            const struct DmExperience xp = dm_experience(ctrltng);
+            gui_area_progress_bar_med2(gbtn, units_per_px, xp.capped ? points_required : points_progress, points_required);
+            const int cap = max(6, gbtn->height * 3 / 10);
+            world_window_plain(gbtn->scr_pos_x, gbtn->scr_pos_y + gbtn->height / 12, gbtn->width, cap, 1,
+                world_window_ink(WwI_Gold), xp.level);
+            world_window_plain(gbtn->scr_pos_x, gbtn->scr_pos_y + gbtn->height / 2, gbtn->width, cap, 1,
+                world_window_ink(WwI_Bright), xp.detail);
+            return;
+        }
         gui_area_progress_bar_med2(gbtn, units_per_px, points_progress, points_required);
         char text[16];
         snprintf(text, sizeof(text), "%d", (int)(cctrl->exp_level + 1));
@@ -2908,7 +2920,7 @@ void gui_area_player_creature_info(struct GuiButton *gbtn)
             draw_gui_panel_sprite_rmleft_player(gbtn->scr_pos_x, gbtn->scr_pos_y, ps_units_per_px, spr_idx, 44, plyr_idx);
         }
         char text[32];
-        if (game.conf.rules[plyr_idx].gameplay.display_portal_limit == true)
+        if (game.conf.rules[plyr_idx].gameplay.display_portal_limit == true || (plyr_idx == my_player_number && dm_match_active()))
         {
             snprintf(text, sizeof(text), " %u/%d", dungeon->num_active_creatrs, dungeon->max_creatures_attracted);
         } else {

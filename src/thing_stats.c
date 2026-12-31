@@ -52,6 +52,7 @@
 #include "thing_creature.h"
 #include "world_progress.h"
 #include "world_stream.h"
+#include "world_deathmatch.h"
 #include "world_misdeeds.h"
 #include "world_truce.h"
 #include "world_pentagram_hooks.h"
@@ -423,7 +424,7 @@ long creature_thing_exp_to_next_level(const struct Thing *thing)
     const struct CreatureModelConfig *crconf = creature_stats_get_from_thing(thing);
     const struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
     long need = creature_exp_to_next_level(crconf, cctrl->exp_level + !!cctrl->drain_until);
-    if (world_mode_active() && !thing_is_creature_digger(thing))
+    if (world_uses_endless_rules() && !thing_is_creature_digger(thing))
         need = min(need * 3L, 0x7FFFFFL);
     return need;
 }
@@ -434,6 +435,7 @@ long creature_thing_exp_to_next_level(const struct Thing *thing)
  *  already above it keeps its level. */
 CrtrExpLevel creature_level_cap(const struct Thing *thing)
 {
+    if (dm_classic_active()) return CREATURE_MAX_LEVEL;
     if (!world_mode_active() || thing_is_creature_digger(thing) || !player_is_keeper(thing->owner))
         return CREATURE_MAX_LEVEL_LIMIT; /* (computer keepers too: the same rules as the player, 2026-11-23) */
     return (CrtrExpLevel)world_creature_level_cap(thing->owner);
@@ -511,7 +513,7 @@ HitPoints compute_creature_max_health(HitPoints base_health, CrtrExpLevel exp_le
     {
         exp_level = CREATURE_MAX_LEVEL_LIMIT-1;
     }
-    if (world_mode_active()) /* endless: the level curve */
+    if (world_uses_endless_rules()) /* endless: the level curve */
         return (HitPoints)wls_scaled(base_health, exp_level, game.conf.crtr_conf.exp.health_increase_on_exp);
     // Compute max health using 64-bit arithmetic to ensure precision when multiplied by 'health_increase_on_exp'.
     int64_t compute_max_health = (int64_t)base_health + ((int64_t)game.conf.crtr_conf.exp.health_increase_on_exp * (int64_t)base_health * (int64_t)exp_level) / 100;
@@ -531,7 +533,7 @@ long compute_creature_max_strength(long base_param, CrtrExpLevel exp_level)
         exp_level = CREATURE_MAX_LEVEL_LIMIT-1;
     }
     long max_param = base_param + (game.conf.crtr_conf.exp.strength_increase_on_exp * base_param * (long)exp_level) / 100;
-    if (world_mode_active()) /* endless: the level curve, in step with health */
+    if (world_uses_endless_rules()) /* endless: the level curve, in step with health */
         max_param = (long)wls_scaled(base_param, exp_level, game.conf.crtr_conf.exp.strength_increase_on_exp);
     if (flag_is_set(game.conf.rules[0].gameplay.classic_bugs_flags, ClscBug_Overflow8bitVal))
     {
@@ -592,7 +594,7 @@ long compute_creature_max_loyalty(long base_param, CrtrExpLevel exp_level)
     if (exp_level >= CREATURE_MAX_LEVEL_LIMIT)
         exp_level = CREATURE_MAX_LEVEL_LIMIT-1;
     long max_param = base_param + (game.conf.crtr_conf.exp.loyalty_increase_on_exp * base_param * (long)exp_level) / 100;
-    if (world_mode_active()) /* endless: the level curve */
+    if (world_uses_endless_rules()) /* endless: the level curve */
         max_param = (long)wls_scaled(base_param, exp_level, game.conf.crtr_conf.exp.loyalty_increase_on_exp);
     return saturate_set_unsigned(max_param, 24);
 }
@@ -606,7 +608,7 @@ GoldAmount compute_creature_max_pay(GoldAmount base_param, CrtrExpLevel exp_leve
         base_param = 100000;
     if (exp_level >= CREATURE_MAX_LEVEL_LIMIT)
         exp_level = CREATURE_MAX_LEVEL_LIMIT-1;
-    if (world_mode_active()) /* endless: 2% more for every level (world_progress.h) */
+    if (world_uses_endless_rules()) /* endless: 2% more for every level (world_progress.h) */
         return world_level_scaled_gold(base_param, exp_level, WORLD_PAY_PERCENT_A_LEVEL);
     GoldAmount max_param = base_param + (game.conf.crtr_conf.exp.pay_increase_on_exp * base_param * (long)exp_level) / 100;
     return saturate_set_signed(max_param, 16);
@@ -621,7 +623,7 @@ GoldAmount compute_creature_max_training_cost(GoldAmount base_param, CrtrExpLeve
         base_param = 100000;
     if (exp_level >= CREATURE_MAX_LEVEL_LIMIT)
         exp_level = CREATURE_MAX_LEVEL_LIMIT-1;
-    if (world_mode_active()) /* endless: 3% more for every level (world_progress.h) */
+    if (world_uses_endless_rules()) /* endless: 3% more for every level (world_progress.h) */
         return world_level_scaled_gold(base_param, exp_level, WORLD_TRAINING_PERCENT_A_LEVEL);
     GoldAmount max_param = base_param + (game.conf.crtr_conf.exp.training_cost_increase_on_exp * base_param * (long)exp_level) / 100;
     return saturate_set_signed(max_param, 16);
@@ -636,7 +638,7 @@ GoldAmount compute_creature_max_scavenging_cost(GoldAmount base_param, CrtrExpLe
         base_param = 100000;
     if (exp_level >= CREATURE_MAX_LEVEL_LIMIT)
         exp_level = CREATURE_MAX_LEVEL_LIMIT-1;
-    if (world_mode_active()) /* endless: 2% more for every level (world_progress.h) */
+    if (world_uses_endless_rules()) /* endless: 2% more for every level (world_progress.h) */
         return world_level_scaled_gold(base_param, exp_level, WORLD_PAY_PERCENT_A_LEVEL);
     GoldAmount max_param = base_param + (game.conf.crtr_conf.exp.scavenging_cost_increase_on_exp * base_param * (long)exp_level) / 100;
     return saturate_set_signed(max_param, 16);
@@ -695,7 +697,7 @@ TbBool world_is_spell_shot(ThingModel model)
 #define KEEPER_CREATURE_SPELL_PERCENT 50
 long world_keeper_spell_damage(PlayerNumber owner, long damage)
 {
-    if (damage <= 0 || !world_mode_active() || undead_keeper(owner)
+    if (damage <= 0 || !world_uses_endless_rules() || undead_keeper(owner)
         || !(world_player_is_human(owner) || world_player_is_keeper(owner)))
         return damage;
     return max(1L, (long)((int64_t)damage * KEEPER_CREATURE_SPELL_PERCENT / 100));
@@ -713,7 +715,7 @@ long compute_creature_attack_spell_damage(long base_param, long luck, CrtrExpLev
     if (exp_level >= CREATURE_MAX_LEVEL_LIMIT)
         exp_level = CREATURE_MAX_LEVEL_LIMIT-1;
     long max_param = base_param + (game.conf.crtr_conf.exp.spell_damage_increase_on_exp * base_param * (long)exp_level) / 100;
-    if (world_mode_active()) /* endless: the level curve, at EndlessSpellDamageIncreaseOnExp (keeps up with health) */
+    if (world_uses_endless_rules()) /* endless: the level curve, at EndlessSpellDamageIncreaseOnExp (keeps up with health) */
         max_param = (long)wls_scaled(base_param, exp_level, endless_spell_damage_increase_on_exp);
     // Apply modifier.
     if (!dungeon_invalid(dungeon))
@@ -756,7 +758,7 @@ HitPoints compute_creature_spell_damage_over_time(HitPoints spell_damage, CrtrEx
         caster_level = CREATURE_MAX_LEVEL_LIMIT-1;
     }
     HitPoints max_damage = spell_damage + (game.conf.crtr_conf.exp.spell_damage_increase_on_exp * spell_damage * caster_level) / 100;
-    if (world_mode_active()) /* endless: the level curve, as creature spells' first blow */
+    if (world_uses_endless_rules()) /* endless: the level curve, as creature spells' first blow */
         max_damage = (HitPoints)wls_scaled(spell_damage, caster_level, endless_spell_damage_increase_on_exp);
     // Apply modifier.
     if (!player_is_neutral(caster_owner))
@@ -786,7 +788,7 @@ long compute_creature_work_value(long base_param, long efficiency, CrtrExpLevel 
     if (efficiency > 1024)
         efficiency = 1024;
     long max_param = base_param + (game.conf.crtr_conf.exp.job_value_increase_on_exp * base_param * (long)exp_level) / 100;
-    if (world_mode_active()) /* endless: the level curve */
+    if (world_uses_endless_rules()) /* endless: the level curve */
         max_param = (long)wls_scaled(base_param, exp_level, game.conf.crtr_conf.exp.job_value_increase_on_exp);
     return (max_param * efficiency) / ROOM_EFFICIENCY_MAX;
 }

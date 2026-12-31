@@ -47,6 +47,7 @@
 #include "world_colours.h"
 #include "world_pentagram_hooks.h"
 #include "world_stream.h"
+#include "dm_report.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -267,6 +268,11 @@ void recreate_rooms_from_room_slabs(struct Room *room, unsigned char gnd_slab)
 
 TbBool delete_room_slab(MapSlabCoord slb_x, MapSlabCoord slb_y, TbBool is_destroyed)
 {
+    return delete_room_slab_by(slb_x,slb_y,is_destroyed,PLAYER_NONE);
+}
+
+TbBool delete_room_slab_by(MapSlabCoord slb_x, MapSlabCoord slb_y, TbBool is_destroyed, PlayerNumber attacker)
+{
     struct Room* room = slab_room_get(slb_x, slb_y);
     if (room_is_invalid(room))
     {
@@ -278,6 +284,7 @@ TbBool delete_room_slab(MapSlabCoord slb_x, MapSlabCoord slb_y, TbBool is_destro
     kill_room_slab_and_contents(room->owner, slb_x, slb_y);
     if (room->slabs_count <= 1)
     {
+        if (attacker != PLAYER_NONE && room_is_counted(room->kind)) dm_room_destroyed(room->owner,attacker);
         delete_room_flag(room);
         replace_room_slab(room, slb_x, slb_y, room->owner, is_destroyed);
         kill_all_room_slabs_and_contents(room);

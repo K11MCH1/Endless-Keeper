@@ -42,6 +42,7 @@ struct WnetServer {
     int port;
     int players;
     int max;
+    unsigned char absent;     /* reserved Deathmatch seats whose owners disconnected */
     int ping_ms;               /* -1: no answer yet */
     int fav;                   /* a world the player added (the World List's Add World): its number, 1 up; 0: not one */
     TbBool offline;            /* a world the player added that doesn't answer: greyed in the list, "World offline" */
@@ -55,6 +56,7 @@ struct WnetChatLine {
 
 /** This machine's world wants a password to join (2026-12-12): its answers to the World List's pings and finds say
  *  so (a padlock on its row), on the hub's rows too, without the hub. */
+void wnet_server_set_absent(int count);
 void wnet_server_set_locked(TbBool locked);
 
 /** The hub address (WORLD_LIST_SERVER in keeperfx.cfg; -worldlist on the command line). */
@@ -67,6 +69,7 @@ extern TbBool world_list_server_from_cmdline;
 void wnet_menu_open(const char *player_name);
 void wnet_menu_close(void);
 void wnet_menu_poll(void);
+void wnet_menu_refresh(void);
 /** A line for the status bar: connecting, connected (with the name in use), or why not. */
 const char *wnet_menu_status(void);
 /** 0 connecting, 1 connected, 2 can't reach (trying again). */

@@ -37,6 +37,7 @@ extern "C" {
 void process_rooms(void);
 
 TbBool delete_room_slab(MapSlabCoord slb_x, MapSlabCoord slb_y, TbBool is_destroyed);
+TbBool delete_room_slab_by(MapSlabCoord slb_x, MapSlabCoord slb_y, TbBool is_destroyed, PlayerNumber attacker);
 TbBool replace_slab_from_script(MapSlabCoord slb_x, MapSlabCoord slb_y, unsigned char slabkind);
 void change_slab_owner_from_script(MapSlabCoord slb_x, MapSlabCoord slb_y, PlayerNumber plyr_idx);
 TbBool check_and_asimilate_thing_by_room(struct Thing *thing);

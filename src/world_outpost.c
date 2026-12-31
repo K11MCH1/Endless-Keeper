@@ -1989,7 +1989,7 @@ static TbBool ft_plan_make(const struct WgStructRef *ref, int tier, int found_le
     sh_walls_blend(p, &rng);
     sh_finish(p, &rng, found_level);
     /* research books by the hero gate (fortresses' own: their grade by the distance to the nearest start) */
-    if (world_progress_active() && (world_progress_book_model() > 0))
+    if (world_progress_books_active() && (world_progress_book_model() > 0))
     {
         struct WgStructRef graded = *ref;
         graded.distance = world_dist_to_nearest_start(ref->origin_x, ref->origin_y);
@@ -2240,7 +2240,7 @@ static TbBool sh_build(const struct OpState *st, const struct WgStructRef *ref, 
             sh_item(p,p->hx+side*r,p->hy+r,ShI_Object,sh_object_model("BANNER"),0,0);
     sh_fill(p,p->hx-1,p->hy-1,p->hx+1,p->hy+1,p->ritual ? OpC_Floor : OpC_Heart,0);
     sh_finish(p,&rng,1 + 4*tier);
-    if (fort && world_progress_active() && world_progress_book_model()>0)
+    if (fort && world_progress_books_active() && world_progress_book_model()>0)
     {
         struct WgStructRef graded = *ref;
         graded.distance = world_dist_to_nearest_start(st->cx,st->cy);
@@ -3474,7 +3474,7 @@ static const char *const sh_titles[]={
 TbBool world_stronghold_tooltip(MapSlabCoord x, MapSlabCoord y, char *text, size_t length)
 {
     /* The screen calls this only for revealed slabs. No generator on a thin client. */
-    if (!world_mode_active() || slabmap_owner(get_slabmap_block(x,y))!=PLAYER_GOOD) return false;
+    if (!world_endless_active() || slabmap_owner(get_slabmap_block(x,y))!=PLAYER_GOOD) return false;
     int64_t wx,wy;
     world_slab_to_world(x,y,&wx,&wy);
     for (int i=0; i<game.sh_reports && i<SH_INTEL; ++i)
@@ -3876,7 +3876,7 @@ static void sh_update(const struct OpPlan *p, struct OpState *st, struct OpRng *
  * guard on the original hero-owned slab, never a prisoner or a convert. */
 TbBool world_stronghold_holds_post(const struct Thing *th, unsigned int mark)
 {
-    if ((mark!=SH_MARK+1 && mark!=SH_MARK+2) || !world_mode_active() || !sh_new() || th->health<=0)
+    if ((mark!=SH_MARK+1 && mark!=SH_MARK+2) || !world_endless_active() || !sh_new() || th->health<=0)
         return false;
     const MapSlabCoord sx=subtile_slab(th->mappos.x.stl.num), sy=subtile_slab(th->mappos.y.stl.num);
     if (slabmap_owner(get_slabmap_block(sx,sy))!=PLAYER_GOOD) return false;
@@ -3954,7 +3954,7 @@ static void op_runtime(const struct OpPlan *p, struct OpState *st)
 #define OP_SEEN_SIZE 4096    /* the regions of a pass, an open-addressing set */
 void world_outposts_turn(void)
 {
-    if (!world_mode_active()) return;
+    if (!world_endless_active()) return;
     if (sh_new()) sh_rescue_turn();
     if (game.play_gameturn%8!=3)
     {
@@ -4099,7 +4099,7 @@ TbBool world_outpost_fortress_at(const struct Thing *t)
 
 void world_outpost_heart_destroyed(const struct Thing *heartng)
 {
-    if (!world_mode_active() || !thing_exists(heartng) || (heartng->owner != PLAYER_GOOD))
+    if (!world_endless_active() || !thing_exists(heartng) || (heartng->owner != PLAYER_GOOD))
         return;
     int64_t wx, wy;
     world_slab_to_world(subtile_slab(heartng->mappos.x.stl.num), subtile_slab(heartng->mappos.y.stl.num), &wx, &wy);
@@ -4145,7 +4145,7 @@ void world_outpost_heart_destroyed(const struct Thing *heartng)
 
 TbBool world_stronghold_hero_wanders(struct Thing *creatng)
 {
-    if (!world_mode_active() || (creatng->owner != PLAYER_GOOD) || !thing_is_creature(creatng))
+    if (!world_endless_active() || (creatng->owner != PLAYER_GOOD) || !thing_is_creature(creatng))
         return false;
     struct CreatureControl *cctrl = creature_control_get_from_thing(creatng);
     if (creature_control_invalid(cctrl))

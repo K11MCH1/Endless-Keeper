@@ -103,6 +103,7 @@ static int touch_action(long x, long y)
    Endless shortcuts, the current hand mode and the objective being dismissed. */
 static TbBool can_finish(void)
 {
+    if (dm_result_visible()) return !dm_report_open();
     if (game.game_kind != GKind_LocalGame || replay.load_enable || world_mode_active() || observer_is_active() ||
         world_attract_active() || get_local_view_type() != PVT_DungeonTop || get_local_map_fade() != PVT_None ||
         a_menu_window_is_active() || (game.operation_flags & GOF_Paused))
@@ -120,6 +121,15 @@ static TbBool over_finish(long x, long y)
 TbBool world_touch_over(long x, long y)
 {
     return over_finish(x, y) || touch_action(x, y) >= 0;
+}
+
+/* Scripted tap on the very same rectangle as the Android control. */
+void world_touch_test_finish(void)
+{
+    if (finish_w && getenv("KFX_DM_REPORT_TEST")) {
+        LbMouseSetPositionInitial((finish_x+finish_w/2)/max(1,pixel_size),(finish_y+finish_h/2)/max(1,pixel_size));
+        left_button_clicked = 1;
+    }
 }
 
 TbBool world_touch_finish_pressed(void)

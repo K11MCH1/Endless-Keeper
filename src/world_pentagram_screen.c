@@ -344,12 +344,12 @@ static void wps_cancel_click(void)
 
 TbBool world_pentagram_screen_open(void)
 {
-    return wps.open && world_mode_active() && !netstate_dedicated();
+    return wps.open && world_endless_active() && !netstate_dedicated();
 }
 
 void world_pentagram_screen_show(void)
 {
-    if (!world_mode_active() || netstate_dedicated() || wps.open)
+    if (!world_endless_active() || netstate_dedicated() || wps.open)
         return;
     memset(&wps.pend, 0, sizeof(wps.pend));
     wps.norder = 0;

@@ -34,6 +34,7 @@
 #include "world_attract.h"
 #include "world_daynight_art.h"
 #include "world_stream.h"
+#include "world_deathmatch.h"
 #include "world_genahead.h"
 #include "world_circles.h"
 #include "world_game_rules.h"
@@ -223,6 +224,9 @@ long world_day_turns(void)
 /** Seasons Below: a day's daylight (the Long Night swaps the lengths of day and night). */
 static GameTurnDelta dn_light(long day)
 {
+    /* Keep the dawn clock for saves, upgrades and optional raids. */
+    if (dm_event_disabled(DmE_DayNight))
+        return dn_day_turns + dn_night_turns;
     return world_season_long_night(day) ? dn_night_turns : dn_day_turns;
 }
 
@@ -239,6 +243,8 @@ TbBool world_is_day(void)
  *  pi/2 at sunset, pi at midnight (moon on top). */
 static double dn_disc_angle(void)
 {
+    if (dm_event_disabled(DmE_DayNight))
+        return 0.0;
     long day;
     GameTurnDelta t;
     dn_time(game.play_gameturn, &day, &t);
@@ -478,6 +484,10 @@ void world_daynight_draw(void)
         world_boss_draw(0, -1, -1);
         world_friend_hearts_draw(true);
         world_boss_support_draw(); /* (at a World Boss fight: the aimed ally's health bar, the "F" note; 2026-11-30) */
+        return;
+    }
+    if (dm_classic_active()) {
+        world_friend_hearts_draw(false);
         return;
     }
     dn_read_lengths();

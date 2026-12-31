@@ -32,6 +32,11 @@
 #include "scrcapt.h"
 #include <stdlib.h>
 #include "kfx/renderer/RendererManager.h"
+#include "dm_lobby.h"
+#include "config_keeperfx.h"
+#include "config.h"
+#include "config_creature.h"
+#include "world_keeper_panel.h"
 #include "post_inc.h"
 
 #define WL_LONGEST_MS 120000 /* (a start that never ends doesn't keep the player behind it: the menu again) */
@@ -181,6 +186,7 @@ void world_loading_phase(int kind)
     default:
         return;
     }
+    if (dm_room.loading) dm_load_progress((int)(at*100));
     wl_game_last = kind;
     world_loading_step(at, next, what);
     world_loading_frame(); /* (the level loads without frames of its own: the bar moves at each phase) */
@@ -201,11 +207,87 @@ static float wl_advance(void)
     return wl.shown;
 }
 
+/* New keepers have no profile before the world exists. Give each one a creature
+ * portrait from their faction using the same portrait atlas as the Keeper panel. */
+static TbBool dm_loading_draw(void)
+{
+    const int sw = MyScreenWidth, sh = MyScreenHeight;
+    const struct DmRoster *r = &dm_room.roster;
+    if (!r->count || sw <= 0 || sh <= 0) return false;
+    const int columns = r->count > 7 ? 2 : 1, rows = (r->count+columns-1)/columns;
+    const float u = fminf(fminf(sw/640.f,sh/fmaxf(460.f,rows*54.f+78.f)),sh/480.f*max(50,ui_scale_percent)/100.f);
+    const TbBool classic = window_style == WinStyle_Classic;
+    const struct UmStyle st = {u,classic || um_host_flat()};
+    int faces[DmMaxRealms] = {0};
+    static const char *const portraits[2][8] = {
+        {"WARLOCK","TROLL","ORC","DRAGON","BILE_DEMON","DARK_MISTRESS","DEMONSPAWN","FLY"},
+        {"SKELETON","GHOST","VAMPIRE","ZOMBIE","LICH","WIGHT","SHADOW","VAMPIRE_LORD"}
+    };
+    uint32_t key = 0;
+    for (int i = 0; i < r->count; ++i) {
+        const struct DmMember *m = &r->member[i];
+        faces[i] = get_id(creature_desc,portraits[m->faction][i%8]);
+        if (faces[i] <= 0) faces[i] = get_id(creature_desc,"IMP");
+        key = key*257u + m->progress + faces[i]*101;
+    }
+    char tag[80];
+    snprintf(tag,sizeof(tag),"dm %u %u %d %d",r->revision,key,classic,dm_room.download);
+    wl_host.name = "dm_loading";
+    wl_host.slot = UmSl_Front2;
+    if (um_host_begin(&wl_host,sw,sh,tag)) {
+        const unsigned long t0 = (unsigned long)LbTimerClock();
+        struct UiCanvas *c = &wl_host.canvas;
+        const float x0 = (sw-308*columns*u)/2, y0 = (sh-(rows*54+58)*u)/2;
+        ui_fill_rrect(c,0,0,sw,sh,0,UIC(32,18,14,255),UIC(9,6,10,255),true);
+        ui_text_box(c,UiF_Head,24*u,0,y0,sw,38*u,1,UM_GOLD,0,true,world_text("Deathmatch"));
+        char phase[140];
+        if (dm_room.download == 100)
+            snprintf(phase,sizeof(phase),"%s",world_text("Map downloaded"));
+        else if (dm_room.download >= 0 && dm_room.download < 100)
+            snprintf(phase,sizeof(phase),world_text("Downloading map... %d%%"),dm_room.download);
+        else snprintf(phase,sizeof(phase),"%s",world_text("Loading..."));
+        ui_text_box(c,UiF_Body,12*u,0,y0+35*u,sw,18*u,1,UM_SOFT,0,false,phase);
+        for (int i = 0; i < r->count; ++i) {
+            const struct DmMember *m = &r->member[i];
+            const float x = x0+(i%columns)*308*u, y = y0+(58+(i/columns)*54)*u;
+            const float rad = classic ? 0 : 6*u;
+            uint8_t rgb[3];
+            dm_colour_rgb(m->colour,dm_shade(i),rgb);
+            ui_fill_rrect(c,x,y,x+302*u,y+49*u,rad,UIC(55,38,33,255),UIC(28,21,23,255),true);
+            ui_stroke_rrect(c,x,y,x+302*u,y+49*u,rad,max(1,u),UIC(151,105,55,255));
+            int fw = 0, fh = 0;
+            const unsigned char *face = world_keeper_panel_face(faces[i],&fw,&fh);
+            if (face) ui_image(c,x+5*u,y+4*u,41*u,41*u,face,fw,fh,rad);
+            ui_stroke_rrect(c,x+4*u,y+4*u,x+46*u,y+45*u,rad,max(1,u),UIC(rgb[0],rgb[1],rgb[2],255));
+            char name[64], pct[12];
+            if (m->bot) snprintf(name,sizeof(name),"%s %d",world_text("AI"),m->slot);
+            else snprintf(name,sizeof(name),"%s",m->name);
+            snprintf(pct,sizeof(pct),"%d%%",m->progress);
+            ui_text_box(c,UiF_Head,ui_text_fit(UiF_Head,14*u,0,182*u,name),x+55*u,y+4*u,182*u,23*u,0,UM_BRIGHT,0,true,name);
+            ui_text_box(c,UiF_Body,12*u,x+241*u,y+4*u,48*u,23*u,2,UM_SOFT,0,false,pct);
+            um_bar(c,&st,x+55*u,y+31*u,x+289*u,y+39*u,m->progress/100.f);
+        }
+        um_host_painted(&wl_host,t0);
+    }
+    um_host_show(&wl_host,0,0);
+    static int last_pct = -1;
+    int slowest = 100;
+    for (int i = 0; i < r->count; ++i) slowest = min(slowest,r->member[i].progress);
+    if (getenv("KFX_LOADING_SHOT") && slowest != last_pct) {
+        char file[64];
+        last_pct = slowest;
+        snprintf(file,sizeof(file),"scrshots/dm_load_%d.png",last_pct);
+        take_screenshot(file);
+    }
+    return true;
+}
+
 TbBool world_loading_draw(void)
 {
     if (!world_loading_on())
         return false;
     set_pointer_graphic_none();
+    if (dm_room.loading) return dm_loading_draw();
     if (!RendererIsGPUBackend())
         return world_curtain_draw_picture(); /* (the software renderer: the whole picture, as before) */
     const int sw = MyScreenWidth, sh = MyScreenHeight;
@@ -294,6 +376,7 @@ void world_loading_world_shown(void)
 
 void world_loading_frontend_tick(void)
 {
+    if (dm_join_pending()) { dm_join_game(); return; }
     builtin_server_frontend_tick(); /* (single player's built-in server: joins it when it is ready) */
 }
 

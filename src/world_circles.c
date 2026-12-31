@@ -153,7 +153,7 @@ static void wc_test_read(void)
 
 int world_circle_of_distance(double distance)
 {
-    return wg_circle(world_generation_options(), distance);
+    return world_endless_active() ? wg_circle(world_generation_options(), distance) : 1;
 }
 
 static double wc_distance(int64_t wx, int64_t wy)
@@ -169,7 +169,7 @@ double world_circles_distance(int64_t wx, int64_t wy)
 
 int world_circle_at_world(int64_t wx, int64_t wy)
 {
-    if (!world_mode_active() || (world_generator() == NULL))
+    if (!world_endless_active() || (world_generator() == NULL))
         return 1;
     return world_circle_of_distance(wc_distance(wx, wy));
 }
@@ -210,7 +210,7 @@ int world_circles_level_at_world(int64_t wx, int64_t wy, int floor_level, int *c
 {
     if (circle_out != NULL)
         *circle_out = 1;
-    if (!world_mode_active() || world_attract_active() || (world_generator() == NULL))
+    if (!world_endless_active() || world_attract_active() || (world_generator() == NULL))
         return floor_level;
     const int circle = world_circle_at_world(wx, wy);
     if (circle_out != NULL)
@@ -225,7 +225,7 @@ int world_circles_level_at_slab(MapSlabCoord slb_x, MapSlabCoord slb_y, int floo
     world_slab_to_world(slb_x, slb_y, &wx, &wy);
     int circle = 1;
     const int level = world_circles_level_at_world(wx, wy, floor_level, &circle);
-    if ((what != NULL) && world_mode_active() && !world_attract_active())
+    if ((what != NULL) && world_endless_active() && !world_attract_active())
     {
         const PlayerNumber near = world_nearest_start_player(wx, wy);
         SYNCLOG("World circles: %s at world slab (%ld,%ld), circle %d: level %d (nearest keeper %d's best %d, floor %d)",
@@ -238,7 +238,7 @@ int world_circles_wild_level_at_slab(MapSlabCoord slb_x, MapSlabCoord slb_y, int
 {
     int64_t wx, wy;
     world_slab_to_world(slb_x, slb_y, &wx, &wy);
-    if (!world_mode_active() || world_attract_active() || (world_generator() == NULL))
+    if (!world_endless_active() || world_attract_active() || (world_generator() == NULL))
         return floor_level;
     const int circle = world_circle_at_world(wx, wy);
     const PlayerNumber near = world_nearest_start_player(wx, wy);
@@ -258,7 +258,7 @@ int world_circles_wild_level_at_slab(MapSlabCoord slb_x, MapSlabCoord slb_y, int
 
 int world_circles_hero_floor_at_slab(MapSlabCoord slb_x, MapSlabCoord slb_y)
 {
-    if (!world_mode_active() || (world_generator() == NULL))
+    if (!world_endless_active() || (world_generator() == NULL))
         return 1;
     int64_t wx, wy;
     world_slab_to_world(slb_x, slb_y, &wx, &wy);
@@ -289,6 +289,7 @@ static long wc_banner_from_turn;
 
 int world_circles_breached(PlayerNumber plyr_idx)
 {
+    if (!world_endless_active()) return 1;
     if ((plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX))
         return 1;
     return max(1, min((int)wc_breached[plyr_idx], WC_CIRCLES));
@@ -337,7 +338,7 @@ static void wc_breach(PlayerNumber plyr_idx, int circle, const char *how)
 
 void world_circles_dug(PlayerNumber plyr_idx, MapSubtlCoord stl_x, MapSubtlCoord stl_y)
 {
-    if (!world_mode_active() || world_attract_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT))
+    if (!world_endless_active() || world_attract_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT))
         return;
     if (!world_player_is_human(plyr_idx) && !world_player_is_keeper(plyr_idx))
         return; /* (a computer keeper's breaches are kept too, 2026-12-11: they make its raids harder; no banner) */
@@ -768,7 +769,7 @@ static void dr_turn(void)
 
 void world_circles_turn(void)
 {
-    if (!world_mode_active() || world_attract_active())
+    if (!world_endless_active() || world_attract_active())
         return;
     wc_test_read();
     dr_turn();
@@ -805,6 +806,7 @@ void world_circles_turn(void)
 /** The circles the keeper at this machine has breached. */
 int world_circles_local_breached(void)
 {
+    if (!world_endless_active()) return 1;
     if (netstate_is_client()) /* mp: server */
         return max(1, wc_client_breached);
     return world_circles_breached(my_player_number);
@@ -1180,7 +1182,7 @@ void world_circles_draw_cleared(int age, int duration)
 
 void world_circles_draw(void)
 {
-    if (!world_mode_active() || world_attract_active())
+    if (!world_endless_active() || world_attract_active())
     {
         wc_banner_circle = 0;
         return;

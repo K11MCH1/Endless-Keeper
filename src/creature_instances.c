@@ -993,7 +993,7 @@ long instf_attack_room_slab(struct Thing *creatng, int32_t *param)
         event_create_event_or_update_nearby_existing_event(coord_slab(creatng->mappos.x.val), coord_slab(creatng->mappos.y.val), EvKind_RoomLost, room->owner, room->kind);
     }
     long z = get_floor_filled_subtiles_at(creatng->mappos.x.stl.num, creatng->mappos.y.stl.num);
-    if (!delete_room_slab(coord_slab(creatng->mappos.x.val), coord_slab(creatng->mappos.y.val), 1))
+    if (!delete_room_slab_by(coord_slab(creatng->mappos.x.val), coord_slab(creatng->mappos.y.val), 1, creatng->owner))
     {
         ERRORLOG("Cannot delete %s room tile destroyed by %s index %d", room_code_name(room->kind), thing_model_name(creatng), (int)creatng->index);
         return 0;

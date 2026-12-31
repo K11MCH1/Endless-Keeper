@@ -26,6 +26,8 @@ extern "C" {
 #endif
 
 void port_forward_set_mapping(uint16_t port);
+/** Independent UDP listener for a Deathmatch lobby, including mid-game rejoin. */
+void port_forward_set_lobby_mapping(uint16_t port);
 /** The World List hub's TCP port (0: none), forwarded apart from the game's UDP port (2026-11-09). */
 void port_forward_set_tcp_mapping(uint16_t port);
 /** A host calls this every turn. About once a minute it looks whether the router still forwards the host's ports

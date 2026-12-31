@@ -138,7 +138,7 @@ static unsigned long wm_old_refusals; /* (rule test "migrate": the old rooms a c
 
 static TbBool simulating(void)
 {
-    return world_mode_active() && !netstate_is_client(); /* mp: server */
+    return world_endless_active() && !netstate_is_client(); /* mp: server */
 }
 
 static TbBool wm_player_ok(PlayerNumber p)
@@ -1739,7 +1739,7 @@ void world_migrate_turn(void)
 
 TbBool world_migrate_room_too_far(const struct Thing *creatng, const struct Room *room)
 {
-    if (!world_mode_active() || !thing_exists(creatng) || (creatng->class_id != TCls_Creature) || room_is_invalid(room))
+    if (!world_endless_active() || !thing_exists(creatng) || (creatng->class_id != TCls_Creature) || room_is_invalid(room))
         return false;
     const PlayerNumber p = creatng->owner;
     if (!wm_player_ok(p) || (room->owner != p) || ((wm[p].moved == 0) && (wm[p].state == WMig_None)))
@@ -1763,7 +1763,7 @@ unsigned long world_migrate_old_refusals(void)
 
 TbBool world_migrate_room_old(const struct Room *room)
 {
-    if (!world_mode_active() || room_is_invalid(room) || !wm_player_ok(room->owner))
+    if (!world_endless_active() || room_is_invalid(room) || !wm_player_ok(room->owner))
         return false;
     const struct Thing *heart = get_player_soul_container(room->owner);
     return thing_exists(heart) && wm_room_old(room->owner, heart, room);
@@ -1804,7 +1804,7 @@ void world_migrate_local_turn(void)
        sounds as a room placed, when the camera is near it */
     static int was = WMig_None;
     const PlayerNumber me = my_player_number;
-    if (!world_mode_active() || netstate_dedicated() || !wm_player_ok(me))
+    if (!world_endless_active() || netstate_dedicated() || !wm_player_ok(me))
         return;
     wm_coop_sync(me);
     if (wm_coop_preview == 0)
@@ -1830,7 +1830,7 @@ void world_migrate_local_turn(void)
 
 TbBool world_migrate_quiet_room(PlayerNumber p, RoomKind rkind)
 {
-    if (!world_mode_active() || !wm_player_ok(p))
+    if (!world_endless_active() || !wm_player_ok(p))
         return false;
     if (wm[p].state != WMig_None)
         return true;
@@ -1886,12 +1886,12 @@ void world_migrate_disarm(void)
 
 TbBool world_migrate_coop_placing(void)
 {
-    return (wm_coop_host > 0 || wm_coop_preview > 0) && world_mode_active();
+    return (wm_coop_host > 0 || wm_coop_preview > 0) && world_endless_active();
 }
 
 TbBool world_migrate_armed(void)
 {
-    return (wm_armed || wm_coop_host > 0 || wm_coop_preview > 0) && world_mode_active();
+    return (wm_armed || wm_coop_host > 0 || wm_coop_preview > 0) && world_endless_active();
 }
 
 void world_migrate_request_cancel(void)

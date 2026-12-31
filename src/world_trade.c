@@ -351,7 +351,7 @@ static void wt_set_error(struct WorldTradeSession *s, int error, PlayerNumber p)
 /* A slot can even be reused by the same creature model on the same turn. */
 void world_trade_forget_creature(ThingIndex idx)
 {
-    if (!world_mode_active() || netstate_is_client()) /* mp: server */
+    if (!world_endless_active() || netstate_is_client()) /* mp: server */
         return;
     for (int i = 0; i < WORLD_TRADE_SESSIONS; ++i)
     {
@@ -627,7 +627,7 @@ void world_trade_seat_freed(PlayerNumber p)
 
 void world_trade_turn(void)
 {
-    if (!world_mode_active() || netstate_is_client()) /* mp: server */
+    if (!world_endless_active() || netstate_is_client()) /* mp: server */
         return;
     if ((game.play_gameturn % 20) != 11)
         return;
@@ -646,7 +646,7 @@ void world_trade_turn(void)
 
 void world_trade_packet(PlayerNumber p, unsigned long par1, unsigned long par2)
 {
-    if (!world_mode_active() || netstate_is_client() || (p < 0) || (p >= PLAYERS_MAX) || !world_player_is_human(p)) /* mp: server */
+    if (!world_endless_active() || netstate_is_client() || (p < 0) || (p >= PLAYERS_MAX) || !world_player_is_human(p)) /* mp: server */
         return;
     const int sub = (int)((par1 >> 24) & 0xFUL);
     switch (sub)
@@ -795,7 +795,7 @@ static PlayerNumber wt_invite_from = PLAYER_NONE;
 
 TbBool world_trade_is_event(const struct Event *event)
 {
-    return (event != NULL) && (event->kind == EvKind_Information) && world_mode_active() &&
+    return (event != NULL) && (event->kind == EvKind_Information) && world_endless_active() &&
         (((uint32_t)event->target & WT_EVENT_MASK) == (uint32_t)WT_EVENT_BASE);
 }
 
@@ -876,7 +876,7 @@ static TbBool wt_in(const float r[4], int x, int y)
 static const struct WorldTradeSession *wt_my_session(int *my_side_out)
 {
     const PlayerNumber me = my_player_number;
-    if (!world_mode_active() || netstate_dedicated() || (me < 0) || (me >= PLAYERS_MAX))
+    if (!world_endless_active() || netstate_dedicated() || (me < 0) || (me >= PLAYERS_MAX))
         return NULL;
     for (int i = 0; i < WORLD_TRADE_SESSIONS; i++)
     {

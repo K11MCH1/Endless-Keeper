@@ -24,6 +24,8 @@
 #include "pre_inc.h"
 #include <stddef.h>
 #include "world_game_rules.h"
+#include "world_dm_arena.h"
+#include "world_deathmatch.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -227,6 +229,84 @@ static struct WorldGameRules wgr_other;
 static struct WorldGameRules wgr_draft;  /* Create World's */
 static struct WorldGameRules wgr_next;   /* the next new world's */
 static TbBool wgr_next_set;
+/* Preserve the original two groups of seven elimination bits in GRL1.
+ * The spare high bits of those bytes hold seats 14 and 15 respectively. */
+_Static_assert(DmMaxRealms <= 16 && DmDuelTag + (DmMaxRealms-1)*DmProfiles <= 256, "DM profile overflow");
+enum { DmOutIndex = WGR_RULES - 3, DmOutHighIndex, DmResultIndex };
+_Static_assert((int)WgrR_Count <= (int)DmOutIndex, "DM overlaps a world rule");
+_Static_assert((int)DmMaxRealms == (int)DmSeatLimit && (int)DmS_Count == (int)DmProfiles, "DM profile layout");
+
+/* The existing result byte is shared by lobby snapshots and the live game.
+ * Bits 0-2 are the outcome, 3 selects Classic, 4 and 5 disable day/night
+ * and quakes. Older boards have bit 3 clear and keep their Endless rules. */
+enum { DmOutcomeMask = 7, DmClassic = 8, DmFireOn = 64, DmAssistOff = 128 };
+_Static_assert((int)DmO_Draw <= (int)DmOutcomeMask, "Deathmatch result overlaps ruleset");
+
+TbBool dm_rules_classic(const struct WorldGameRules *rules)
+{
+    return (rules->v[DmResultIndex] & DmClassic) != 0;
+}
+
+void dm_set_classic(struct WorldGameRules *rules, TbBool classic)
+{
+    if (classic) rules->v[DmResultIndex] |= DmClassic;
+    else rules->v[DmResultIndex] &= ~DmClassic;
+}
+
+static const int dm_event_rule[DmE_Count] = {
+    [DmE_DayNight] = -1, [DmE_Quakes] = -1,
+    [DmE_Seasons] = WgrR_Seasons, [DmE_Raids] = WgrR_Raids,
+    [DmE_Sieges] = WgrR_Sieges, [DmE_Bosses] = WgrR_Bosses,
+    [DmE_Wild] = WgrR_WildPacks, [DmE_Alarms] = WgrR_AlarmBells,
+};
+
+TbBool dm_event_on(const struct WorldGameRules *rules, enum DmEvent event)
+{
+    if ((unsigned)event >= DmE_Count || dm_rules_classic(rules))
+        return false;
+    const int rule = dm_event_rule[event];
+    if (rule >= 0)
+        return world_game_rules_choice_of(rules, rule) != 0;
+    return !(rules->v[DmResultIndex] & (16 << event));
+}
+
+void dm_set_event(struct WorldGameRules *rules, enum DmEvent event, TbBool enabled)
+{
+    if ((unsigned)event >= DmE_Count)
+        return;
+    if (dm_event_vetoed(event))
+        enabled = false;
+    const int rule = dm_event_rule[event];
+    if (rule >= 0)
+        world_game_rules_set_choice(rules, rule, enabled ? max(1, wgr_info[rule].def) : 0);
+    else if (enabled)
+        rules->v[DmResultIndex] &= ~(16 << event);
+    else
+        rules->v[DmResultIndex] |= 16 << event;
+}
+
+/* Keep old host presets usable without carrying their unlimited seams or zero starts forward. */
+void dm_normalize_economy(struct WorldGameRules *rules)
+{
+    rules->v[WgrR_Gold] = 0; /* offset from KeeperFX gains */
+    if (dm_start_resource(&rules->generation, WoMoney, 0) == 0)
+        wg_set(&rules->generation, WoMoney, 4000);
+}
+
+void dm_match_rules(const struct DmSetup *setup, struct WorldGameRules *rules)
+{
+    *rules = setup->rules.world;
+    dm_normalize_economy(rules);
+    // Deathmatch maps have no MAX_CREATURES script. Use the KeeperFX default for every Classic seat.
+    if (dm_rules_classic(rules))
+    {
+        world_game_rules_set_number(rules, WgrN_CreatureCap, 200);
+        rules->v[WgrR_CreatureXp] = 0;
+    }
+    rules->reserved = DmDuelTag + (setup->opponents - 1) * DmProfiles + setup->style;
+    rules->v[DmOutIndex] = rules->v[DmOutHighIndex] = 0;
+}
+
 static struct WorldGameRules wgr_live;   /* the world's (on the machine that runs it) */
 
 /******************************************************************************/
@@ -486,6 +566,11 @@ void world_game_rules_new_world(void)
     if (!wgr_next_set)
         return; /* (a world loaded from its save: the save's) */
     wgr_live = wgr_next;
+    if (dm_is_match(wgr_live.reserved))
+    {
+        wgr_live.v[DmOutIndex] = wgr_live.v[DmOutHighIndex] = 0;
+        wgr_live.v[DmResultIndex] &= ~DmOutcomeMask;
+    }
     wgr_next_set = false;
     memset(&wgr_next, 0, sizeof(wgr_next));
     if (world_game_rules_is_default(&wgr_live))
@@ -560,6 +645,106 @@ static const struct WorldGameRules *wgr(void)
     return &wgr_live;
 }
 
+TbBool dm_general_on(const struct WorldGameRules *rules, enum DmGeneralRule option)
+{
+    const uint8_t flags = (rules ? rules : wgr())->v[DmResultIndex];
+    return option == DmFriendlyFire ? (flags & DmFireOn) != 0 : (flags & DmAssistOff) == 0;
+}
+
+void dm_set_general(struct WorldGameRules *rules, enum DmGeneralRule option, TbBool enabled)
+{
+    const uint8_t mask = option == DmFriendlyFire ? DmFireOn : DmAssistOff;
+    uint8_t flags = rules->v[DmResultIndex];
+    if (option == DmFriendlyFire ? enabled : !enabled) flags |= mask;
+    else flags &= ~mask;
+    rules->v[DmResultIndex] = (int8_t)flags;
+}
+
+unsigned dm_live_profile(void)
+{
+    return wgr()->reserved;
+}
+
+TbBool dm_event_disabled(enum DmEvent event)
+{
+    return dm_match_active() && !dm_event_on(wgr(), event);
+}
+
+int dm_live_realms(void)
+{
+    return dm_realm_count(dm_live_profile());
+}
+
+unsigned dm_eliminated(void)
+{
+    const uint8_t lo = wgr()->v[DmOutIndex], hi = wgr()->v[DmOutHighIndex];
+    return (lo & 0x7fu) | ((hi & 0x7fu) << 7) | ((lo & 0x80u) << 7) | ((hi & 0x80u) << 8);
+}
+
+void dm_record_eliminations(unsigned mask)
+{
+    /* mp: server */
+    if (!dm_match_active() || netstate_is_client())
+        return;
+    mask |= dm_eliminated();
+    wgr_live.v[DmOutIndex] = (int8_t)((mask & 0x7fu) | ((mask >> 7) & 0x80u));
+    wgr_live.v[DmOutHighIndex] = (int8_t)(((mask >> 7) & 0x7fu) | ((mask >> 8) & 0x80u));
+    game.world_game_rules = wgr_live;
+}
+
+TbBool dm_match_active(void)
+{
+    return world_mode_active() && dm_is_match(dm_live_profile());
+}
+
+/* The fixed Treasury entry uses only its low nibble. Keep the GRL1
+ * layout and use an opt-out bit so older setups show resources. */
+enum { DmTreasury = 0, DmHideResources = 0x40 };
+
+TbBool dm_resources_shown(const struct WorldGameRules *rules)
+{
+    return !((rules ? rules : wgr())->item[DmTreasury] & DmHideResources);
+}
+
+void dm_set_resources_shown(struct WorldGameRules *rules, TbBool shown)
+{
+    if (shown) rules->item[DmTreasury] &= ~DmHideResources;
+    else rules->item[DmTreasury] |= DmHideResources;
+}
+
+TbBool world_uses_endless_rules(void)
+{
+    return world_mode_active() && !dm_classic_active();
+}
+
+TbBool dm_classic_active(void)
+{
+    return dm_match_active() && dm_rules_classic(wgr());
+}
+
+TbBool dm_endless_active(void)
+{
+    return dm_match_active() && !dm_rules_classic(wgr());
+}
+
+enum DmOutcome dm_match_result(void)
+{
+    if (!dm_match_active())
+        return DmO_Invalid;
+    const int result = wgr()->v[DmResultIndex] & DmOutcomeMask;
+    return (result >= DmO_Won && result <= DmO_Draw) ? result : DmO_Playing;
+}
+
+void dm_match_finish(enum DmOutcome outcome)
+{
+    /* mp: server */
+    if (outcome < DmO_Won || outcome > DmO_Draw || dm_match_result() != DmO_Playing || netstate_is_client())
+        return;
+    wgr_live.v[DmResultIndex] = (wgr_live.v[DmResultIndex] & ~DmOutcomeMask) | outcome;
+    game.world_game_rules = wgr_live;
+    SYNCLOG("Deathmatch: match ended, player zero outcome %d", (int)outcome);
+}
+
 const struct WgOptions *world_generation_options(void)
 {
     return &wgr()->generation;
@@ -584,7 +769,7 @@ TbBool world_undead_faction(void)
 
 TbBool world_undead_player(PlayerNumber p)
 {
-    if (!world_mode_active() || (p < 0) || (p >= PLAYERS_MAX) || !world_player_is_human(p))
+    if (!world_mode_active() || (p < 0) || (p >= PLAYERS_MAX) || (!dm_match_active() && !world_player_is_human(p)))
         return false;
     if (game.world_player_faction[p] != 0)
         return (game.world_player_faction[p] == (uint8_t)(WgrF_Undead + 1));
@@ -605,6 +790,7 @@ TbBool world_any_undead_player(void)
 
 int world_game_rule(int rule)
 {
+    if (dm_classic_active() && (rule == WgrR_Seasons || rule == WgrR_WallBreak)) return 0;
     return world_game_rules_choice_of(wgr(), rule);
 }
 
@@ -692,7 +878,7 @@ static long wgr_scaled(int rule, long value)
 
 long world_rules_gold(PlayerNumber plyr_idx, long gold)
 {
-    if (!world_mode_active() || (gold <= 0) || !world_player_is_human(plyr_idx))
+    if (!world_endless_active() || (gold <= 0) || !world_player_is_human(plyr_idx))
         return gold;
     if (world_rules_gold_unlimited(plyr_idx))
         return gold * 10;
@@ -701,13 +887,13 @@ long world_rules_gold(PlayerNumber plyr_idx, long gold)
 
 TbBool world_rules_gold_unlimited(PlayerNumber plyr_idx)
 {
-    return world_mode_active() && world_player_is_human(plyr_idx) &&
+    return world_endless_active() && world_player_is_human(plyr_idx) &&
         (world_game_rule(WgrR_Gold) == wgr_info[WgrR_Gold].nch - 1);
 }
 
 int world_rules_hunger_step(const struct Thing *creatng)
 {
-    if (!world_mode_active() || !world_player_is_human(creatng->owner))
+    if (!world_uses_endless_rules() || !world_player_is_human(creatng->owner))
         return 1;
     switch (world_game_rule(WgrR_Hunger))
     {
@@ -722,14 +908,14 @@ int world_rules_hunger_step(const struct Thing *creatng)
 
 long world_rules_player_xp(PlayerNumber plyr_idx, long xp)
 {
-    if (!world_mode_active() || !world_player_is_human(plyr_idx))
+    if (!world_uses_endless_rules() || !world_player_is_human(plyr_idx))
         return xp;
     return wgr_scaled(WgrR_PlayerXp, xp);
 }
 
 long world_rules_train_xp(PlayerNumber plyr_idx, long xp)
 {
-    if (!world_mode_active() || !world_player_is_human(plyr_idx))
+    if (!world_uses_endless_rules() || !world_player_is_human(plyr_idx))
         return xp;
     return wgr_scaled(WgrR_CreatureXp, xp);
 }
@@ -751,12 +937,14 @@ int world_rules_creatures_per_portal(void)
 
 int world_rules_creature_start(void)
 {
+    if (dm_is_match(dm_live_profile())) return world_rules_creature_cap();
     return min(WGR_CAP_START, world_rules_creature_cap());
 }
 
 int world_rules_creature_cap_with_in(const struct WorldGameRules *r, int portals)
 {
     const long cap = world_game_rules_number_in(r, WgrN_CreatureCap);
+    if (r && dm_is_match(r->reserved)) return (int)cap;
     const long n = (long)WGR_CAP_START + (long)world_game_rules_number_in(r, WgrN_PerPortal) * (long)max(portals - 1, 0);
     return (int)min(n, cap);
 }
@@ -764,6 +952,16 @@ int world_rules_creature_cap_with_in(const struct WorldGameRules *r, int portals
 int world_rules_creature_cap_with(int portals)
 {
     return world_rules_creature_cap_with_in(wgr(), portals);
+}
+
+TbBool world_recruit_on(int recruit)
+{
+    if (recruit < 0 || recruit > DmReaper) return false;
+    if (!dm_match_active())
+        return recruit >= Ur_Count || world_rules_item_on(world_undead_rule(recruit));
+    if (recruit == Ur_Vampire)
+        return world_rules_item_on(world_game_rules_item_find(WgrI_Creature,"VAMPIRE"));
+    return !(wgr()->item[world_undead_rule(recruit)] & DmRecruitOff);
 }
 
 TbBool world_rules_item_on(int k)

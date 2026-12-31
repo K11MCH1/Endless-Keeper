@@ -109,7 +109,7 @@ static int sc_rand(struct ScRng *r, int n)
 
 static unsigned char sc_mark(const struct Thing *thing)
 {
-    if (!world_mode_active() || thing_is_invalid(thing) || (thing->class_id != TCls_Creature) || (thing->owner != PLAYER_GOOD))
+    if (!world_endless_active() || thing_is_invalid(thing) || (thing->class_id != TCls_Creature) || (thing->owner != PLAYER_GOOD))
         return 0;
     const struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
     return creature_control_invalid(cctrl) ? 0 : cctrl->party.original_objective;
@@ -488,7 +488,7 @@ int world_siegecamp_settle(PlayerNumber plyr_idx, long day, int ngroups, const i
     uint8_t *settled)
 {
     memset(settled, 0, (size_t)max(ngroups, 0));
-    if (!world_mode_active() || (ngroups <= 0) || (ngroups > 64))
+    if (!world_endless_active() || (ngroups <= 0) || (ngroups > 64))
         return 0;
     struct Thing *heartng = find_players_dungeon_heart(plyr_idx);
     if (!thing_exists(heartng))
@@ -656,7 +656,7 @@ static void sc_mark_heroes(int c, TbBool open, const ThingIndex *list, int n)
 
 void world_siegecamps_turn(void)
 {
-    if (!world_mode_active() || ((game.play_gameturn % 16) != 11))
+    if (!world_endless_active() || ((game.play_gameturn % 16) != 11))
         return;
     int used = 0;
     for (int c = 0; c < SC_MAX; c++)

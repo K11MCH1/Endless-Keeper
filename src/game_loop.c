@@ -18,6 +18,8 @@
 #include "bflib_keybrd.h"
 #include "bflib_sound.h"
 #include "thing_list.h"
+#include "thing_data.h"
+#include "game_lghtshdw.h"
 #include "player_computer.h"
 #include "thing_effects.h"
 #include "thing_navigate.h"
@@ -84,10 +86,16 @@
 #include "world_rules.h"
 #include "front_scenery.h"
 #include "front_main.h"
+#include "thing_creature.h"
+#include "world_game_menu.h"
 #include "world_attract.h"
 #include "world_loading.h"
 #include "world_curtain.h"
 #include "world_faction_pick.h"
+#include "dm_lobby.h"
+#include "online_host.h"
+#include "online_client.h"
+#include "player_profile.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -653,7 +661,9 @@ void gameplay_loop_draw()
     // Floats are used a lot in the drawing related functions. But keep in mind integers are typically preferred for logic related functions.
     frametime_start_measurement(Frametime_Draw);
 
-    if (quit_game || exit_keeper) {
+    /* Hold the exact last presented frame for a defeated player. Network
+     * input and the remaining keepers' simulation continue independently. */
+    if (quit_game || exit_keeper || dm_hold_frame()) {
         do_draw = false;
     }
     if ( do_draw ) {
@@ -852,7 +862,7 @@ static void gameplay_loop_logic()
         do_draw = true;
         return;
     }
-    if (!game.lion_scene && !input_held)
+    if (!dm_room.loading && !game.lion_scene && !input_held)
     {
         input_eastegg();
         input();
@@ -863,9 +873,19 @@ static void gameplay_loop_logic()
     if (netstate_is_client()) { /* mp: net */
         /* thin client: inputs go to the server once a turn's time; a turn is played when the server's has come */
         network_update(game.packets, sizeof(struct Packet));
+        if (dm_room.active && !dm_room.loading) {
+            dm_game_tick();
+            if (dm_room.online && !dm_room.leaving && online_loopback() && getenv("KFX_ONLINE_TEST") &&
+                getenv("KFX_ONLINE_FORFEIT") &&
+                game.play_gameturn >= (GameTurn)atoi(getenv("KFX_ONLINE_FORFEIT")) && dm_leave_match())
+                SYNCLOG("Online test: surrender requested through gameplay");
+        }
         if (network_thin_client_server_gone())
             return;
-        if (!game.lion_scene && !input_held)
+        /* The server holds the turn until everyone has the first keyframe.
+           The lobby must still tick while there are no more turns queued. */
+        if (dm_room.loading) dm_loading_turn();
+        if (!dm_room.loading && !game.lion_scene && !input_held)
             world_client_test_input(); /* test hook KFX_WORLD_CLIENTTEST: a dig drag's mouse */
         {
             static int logged = 0;
@@ -1103,12 +1123,21 @@ static void keeper_gameplay_loop(void)
         if (frametime_enabled())
             framerate_measurement_capture(Framerate_FullFrame);
         gameplay_loop_logic();
+        if (online_host_enabled()) online_host_tick();
+        profile_observe(false);
         gameplay_loop_draw();
         gameplay_loop_network();
         gameplay_loop_timestep();
 
         frametime_end_measurement(Frametime_FullFrame);
     } // end while
+    profile_observe(true);
+    profile_close();
+    if (dm_room.returning) {
+        turn_off_all_menus();
+        free_swipe_graphic();
+        network_dm_finish();
+    }
     // A direct exit can bypass the next level's world_level_end. Join the
     // last writer and publish its outcome while the world and filesystem live.
     world_autosave_finish();
@@ -1319,11 +1348,20 @@ static TbBool wait_at_frontend(void)
     memset(scratch, 0, PALETTE_SIZE);
     RendererPaletteSet(scratch);
     FrontendMenuState startup_state = get_startup_menu_state();
+    /* Return an Online player to the account that made the assignment. */
+    if (online.joined) startup_state = FeSt_MAIN_MENU;
     if (failed_load_campaign[0] != '\0') {
         if (SaveManager_ResumeCampaign(failed_load_campaign)) {
             startup_state = FeSt_LAND_VIEW;
         }
         failed_load_campaign[0] = '\0';
+    }
+    if (dm_room.returning) {
+        dm_room.returning = false;
+        if (!dm_room.online) {
+            front_dm_resume();
+            startup_state = FeSt_SP_CREATE;
+        }
     }
     frontend_set_state(startup_state);
 
@@ -1343,6 +1381,7 @@ static TbBool wait_at_frontend(void)
     // Begin the frontend loop
     long fe_last_loop_time = LbTimerClock();
     int64_t fe_frame_t0 = 0; /* (the menu lag line: lag_watch_menu_frame) */
+    if (dm_room.active) dm_leave();
     world_loading_stop("back in the menus"); /* (endless: a world's loading screen never outlives its start) */
     do
     {
@@ -1562,7 +1601,7 @@ void game_loop(void)
                                Single player's built-in server is a dedicated server. Only the zoom is skipped here;
                                user_has_heart_zoom stays as it was for the server's own status menu and timer. */
               struct PlayerInfo *player = get_user_player(user);
-              if (player_exists(player) && ((player->allocflags & PlaF_CompCtrl) == 0) && user_has_heart_zoom(user)) {
+              if (!dm_room.loading && player_exists(player) && ((player->allocflags & PlaF_CompCtrl) == 0) && user_has_heart_zoom(user)) {
                   set_user_instance(user, PI_HeartZoom, 0);
               }
           }
@@ -1638,6 +1677,17 @@ void game_loop(void)
       stop_streamed_samples();
       free_level_strings_data();
       turn_off_all_menus();
+      if (online.joined) {
+          /* An Online client never continues this simulation locally. A final
+           * report may arrive without all of the server's last map blocks and
+           * light slots. Discard those indexes together instead of unlinking
+           * individual objects from a partial view of the world. */
+          for (int i = 1; i < THINGS_COUNT; ++i)
+              game.things_data[i].alloc_flags &= ~TAlF_IsInMapWho;
+          clear_light_system(&game.lish);
+          memset(&game.thing_lists[TngList_StaticLights],0,sizeof(struct StructureList));
+          memset(&game.thing_lists[TngList_DynamLights],0,sizeof(struct StructureList));
+      }
       delete_all_structures();
       clear_mapwho();
       // Reset sounds back to the fxdata baseline so the main menu (and any

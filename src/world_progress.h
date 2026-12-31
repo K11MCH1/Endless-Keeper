@@ -40,6 +40,8 @@ void world_progress_request(int mode);
 void world_progress_level_start(void);
 void world_progress_level_end(void);
 TbBool world_progress_active(void);
+/** Endless-only part of progression: research books, lore, raid books and AI copying. False in Deathmatch. */
+TbBool world_progress_books_active(void);
 /** May a spell book teach this keeper its spell (taken from another keeper, or in a claimed Library)? Not a human keeper
  *  with the progression on who hasn't learnt it by research books (2026-11-18). */
 TbBool world_progress_book_teaches(PlayerNumber plyr_idx, PowerKind pwkind);
@@ -147,6 +149,9 @@ TbBool world_level_set_focus(PlayerNumber plyr_idx, int entry);
  *  WRL_LEVEL_SWITCH + where * 2 + on, switched the Library's (where 0) or the Workshop's (1) upgrading on or off. */
 void world_level_focus_packet(PlayerNumber plyr_idx, int entry);
 #define WRL_LEVEL_SWITCH 200
+#define WRL_DM_RESEARCH 300
+struct ResearchVal;
+const struct DmResearchInfo *world_dm_research_info(const struct ResearchVal *rv);
 /** The most gold a keeper holds in an endless world (the user, 2026-12-05). */
 #define WORLD_GOLD_CAP 999999
 /** How much more gold the keeper's treasury may take (a large number outside endless worlds or for non-keepers). */
@@ -159,6 +164,10 @@ TbBool world_leveling_on(PlayerNumber plyr_idx, int where);
 /** The trap or door the Workshop's work levels now (the keeper's choice in the Workshop's window, else the one it
  *  makes); -1 none. */
 int world_workshop_focus(PlayerNumber plyr_idx);
+/** Deathmatch: has the current Library research's gold cost been paid? */
+TbBool world_dm_research_is_paid(PlayerNumber plyr_idx);
+/** Deathmatch: charge the current Library research's gold cost once; false if it cannot be paid. */
+TbBool world_dm_research_pay(PlayerNumber plyr_idx);
 /** A trap's or door's Workshop level for its keeper (1 when it has no levels or outside endless worlds). */
 int world_trapdoor_level(PlayerNumber plyr_idx, ThingClass cls, ThingModel model);
 /** A door's health at its keeper's level of that door (the Workshop's levels, 2026-12-01). */

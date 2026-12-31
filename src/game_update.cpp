@@ -68,6 +68,7 @@
 
 #include "kfx/profiling/KfxProfiling.h"
 #include "world_stream.h"
+#include "world_deathmatch.h"
 #include "world_pages.h"
 #include "world_misdeeds.h"
 #include "net_state.h"
@@ -84,6 +85,7 @@
 #include "world_online.h"
 #include "world_rules.h"
 #include "world_undead.h"
+#include "dm_lobby.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -562,6 +564,7 @@ void update(void)
     const GameTurn turn_before = game.play_gameturn;
     world_rules_turn(); /* (the world's rule set, streamed with the game's state: world_rules.c) */
     WORLD_PROF(WPS_Packets, process_packets());
+    if (dm_room.active && dm_loading_turn()) return;
     update_local_cameras();
     api_update_server();
 
@@ -574,7 +577,7 @@ void update(void)
         return;
     }
 
-    if (!flag_is_set(game.operation_flags,GOF_Paused))
+    if (!flag_is_set(game.operation_flags,GOF_Paused) && (replay.load_enable || dm_match_result() < DmO_Won))
     {
         for (int i = 1; i < EVENTS_COUNT; i++) {
             game.event[i].flags &= ~EvF_BtnFalling;

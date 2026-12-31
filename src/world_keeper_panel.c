@@ -158,7 +158,7 @@ static PlayerNumber kp_who(void)
 
 TbBool world_keeper_panel_open(void)
 {
-    return world_mode_active() && !netstate_dedicated() && menu_is_active(GMnu_KEEPER_PANEL);
+    return world_uses_endless_rules() && !netstate_dedicated() && menu_is_active(GMnu_KEEPER_PANEL);
 }
 
 /* The Champion page (2026-12-12, the user: "Add a new tab called 'Champion'. This tab will go for a page like the
@@ -464,7 +464,7 @@ static void kpc_place(struct GuiMenu *gmnu);
 
 void world_keeper_panel_show(void)
 {
-    if (!world_mode_active() || netstate_dedicated())
+    if (!world_uses_endless_rules() || netstate_dedicated())
         return;
     if (menu_is_active(GMnu_CREATURE_WINDOW))
         turn_off_menu(GMnu_CREATURE_WINDOW); /* one window in the middle of the view at a time */
@@ -1332,8 +1332,8 @@ static void kp_paint(TbBool base)
             um_heading(c, st, X(rx), Y(ry), S(20.0f), S(15.0f), world_text("Lifetime Record"));
         char vals[6][32];
         kp_stat_values(vals);
-        static const char *labels[6] = {"TIME PLAYED", "KEEPERS DEFEATED", "HEARTS LOST", "HEROES KILLED", "CREATURES KILLED",
-            "LONGEST DISTANCE DUG"};
+        static const char *labels[6] = {"Time played", "Keepers defeated", "Hearts lost", "Heroes killed", "Creatures killed",
+            "Longest distance dug"};
         const float gap = 12.0f, cw = (rw - gap) / 2.0f, ch = 78.0f, top = ry + 28.0f;
         for (int i = 0; i < 6; i++)
         {
@@ -2109,8 +2109,8 @@ static void kpc_background(struct GuiMenu *gmnu)
     snprintf(vals[3], sizeof(vals[3]), "%lu", (unsigned long)st->heroes_killed);
     snprintf(vals[4], sizeof(vals[4]), "%lu", (unsigned long)st->creatures_killed);
     snprintf(vals[5], sizeof(vals[5]), world_text("%lu slabs"), (unsigned long)st->dug_farthest);
-    static const char *labels[6] = {"TIME PLAYED", "KEEPERS DEFEATED", "HEARTS LOST", "HEROES KILLED", "CREATURES KILLED",
-        "LONGEST DISTANCE DUG"};
+    static const char *labels[6] = {"Time played", "Keepers defeated", "Hearts lost", "Heroes killed", "Creatures killed",
+        "Longest distance dug"};
     for (int r = 0; r < 6; r++)
     {
         const int ry = gy + U(KPC_TOP + 30 + 26 * r);
@@ -2522,7 +2522,7 @@ TbBool world_windows_escape(void)
 
 TbBool world_hand_hover_local(void)
 {
-    if (!world_mode_active() || netstate_dedicated() || (get_local_view_type() != PVT_DungeonTop))
+    if (!world_uses_endless_rules() || netstate_dedicated() || (get_local_view_type() != PVT_DungeonTop))
         return false;
     if (world_attract_active())
         return false; /* the main menu's scenery: no open Hand over the Soul Container or a book, its pointer is not the
@@ -2562,7 +2562,7 @@ TbBool world_keeper_panel_inputs(void)
 {
     if (world_migrate_inputs())
         return true;
-    if (!world_mode_active() || !left_button_released)
+    if (!world_uses_endless_rules() || !left_button_released)
         return false;
     const struct UserState *ustate = get_local_user_state();
     if ((get_local_view_type() != PVT_DungeonTop) || user_state_invalid(ustate) || (ustate->work_state != PSt_CtrlDungeon) ||
@@ -2583,7 +2583,7 @@ TbBool world_keeper_panel_inputs(void)
 
 void world_keeper_panel_packet(PlayerNumber p, unsigned long par1, unsigned long par2)
 {
-    if (!world_mode_active() || netstate_is_client() || (p < 0) || (p >= PLAYERS_COUNT) || !world_player_is_human(p)) /* mp: server */
+    if (!world_uses_endless_rules() || netstate_is_client() || (p < 0) || (p >= PLAYERS_COUNT) || !world_player_is_human(p)) /* mp: server */
         return;
     const int what = (int)((uint32_t)par1 >> 28);
     const MapSubtlCoord stl_x = (MapSubtlCoord)(par1 & 0x0FFFFFFFUL);

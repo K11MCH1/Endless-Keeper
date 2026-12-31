@@ -2682,7 +2682,7 @@ int process_boulder_collision(struct Thing *boulder, struct Coord3d *pos, int di
                     dungeon->rooms_destroyed++; // add to player stats
                 }
             }
-            delete_room_slab(subtile_slab(stl_x), subtile_slab(stl_y), 0); // destroy guardpost
+            delete_room_slab_by(subtile_slab(stl_x), subtile_slab(stl_y), 0, boulder->owner); // destroy guardpost
             for (int16_t k = 0; k < AROUND_TILES_COUNT; k++)
             {
                 create_dirt_rubble_for_dug_block(stl_x + around[k].delta_x, stl_y + around[k].delta_y, 4, room->owner);

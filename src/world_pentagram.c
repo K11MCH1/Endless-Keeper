@@ -95,7 +95,7 @@ int world_pentagram_spent(PlayerNumber plyr_idx)
 
 int world_pentagram_total(PlayerNumber plyr_idx)
 {
-    return world_mode_active() ? world_player_level(plyr_idx) : 0;
+    return world_endless_active() ? world_player_level(plyr_idx) : 0;
 }
 
 int world_pentagram_free(PlayerNumber plyr_idx)
@@ -158,7 +158,7 @@ static TbBool wpg_gate_open(PlayerNumber plyr_idx, const struct WpgNode *n)
 
 TbBool world_pentagram_can_learn(PlayerNumber plyr_idx, int node)
 {
-    if (!world_mode_active() || (node < 0) || (node >= WPG_NODES) || (world_pentagram_state(plyr_idx) == NULL))
+    if (!world_endless_active() || (node < 0) || (node >= WPG_NODES) || (world_pentagram_state(plyr_idx) == NULL))
         return false;
     if (world_pentagram_free(plyr_idx) <= 0)
         return false;
@@ -243,7 +243,7 @@ static void wpg_fx_compute(PlayerNumber plyr_idx)
 
 int world_pentagram_fx(PlayerNumber plyr_idx, enum WpgEffect fx)
 {
-    if ((plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX) || ((int)fx < 0) || (fx >= WFX_COUNT) || !world_mode_active())
+    if ((plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX) || ((int)fx < 0) || (fx >= WFX_COUNT) || !world_endless_active())
         return 0;
     if (!wpg_fx_valid[plyr_idx] || (wpg_fx_version[plyr_idx] != wpg_state[plyr_idx].version))
         wpg_fx_compute(plyr_idx);
@@ -255,7 +255,7 @@ int world_pentagram_fx(PlayerNumber plyr_idx, enum WpgEffect fx)
 
 void world_pentagram_packet_learn(PlayerNumber plyr_idx, const uint8_t *nodes, int count)
 {
-    if (!world_mode_active() || (world_pentagram_state(plyr_idx) == NULL))
+    if (!world_endless_active() || (world_pentagram_state(plyr_idx) == NULL))
         return;
     for (int i = 0; i < count; i++)
     {
@@ -280,7 +280,7 @@ void world_pentagram_packet_learn(PlayerNumber plyr_idx, const uint8_t *nodes, i
 void world_pentagram_packet_reset(PlayerNumber plyr_idx)
 {
     struct WorldPentagram *s = world_pentagram_state(plyr_idx);
-    if (!world_mode_active() || (s == NULL))
+    if (!world_endless_active() || (s == NULL))
         return;
     if (world_raid_on(plyr_idx))
     {
@@ -416,7 +416,7 @@ static TbBool wpg_assist_wants(PlayerNumber p,int node,int t,const int8_t *foci,
 
 static int wpg_plan(PlayerNumber plyr_idx, const int8_t *foci, int nfoci, uint32_t seed, int build, int preferred, const char **advice)
 {
-    if (!world_mode_active() || (world_pentagram_state(plyr_idx) == NULL) || (foci == NULL) || (nfoci < 0))
+    if (!world_endless_active() || (world_pentagram_state(plyr_idx) == NULL) || (foci == NULL) || (nfoci < 0))
         return 0;
     const int big = 1 << 20;
     int spent = 0;
@@ -513,7 +513,7 @@ int world_pentagram_assist(PlayerNumber p, int build, int preferred, const char 
  *  "Uses the extra points into its Skill Tree, randomly"); nodes of no use to a computer keeper are left out. */
 int world_pentagram_ai_spend_random(PlayerNumber plyr_idx, int count, uint32_t seed)
 {
-    if (!world_mode_active() || (world_pentagram_state(plyr_idx) == NULL) || (count <= 0))
+    if (!world_endless_active() || (world_pentagram_state(plyr_idx) == NULL) || (count <= 0))
         return 0;
     int spent = 0;
     for (int guard = 0; (spent < count) && (guard < count + 8) && (world_pentagram_free(plyr_idx) > 0); guard++)
@@ -574,7 +574,7 @@ void world_pentagram_send_rest(void)
 TbBool world_pentagram_rest_on(PlayerNumber plyr_idx, long day)
 {
     const struct WorldPentagram *s = world_pentagram_state(plyr_idx);
-    return world_mode_active() && (s != NULL) && (day > 0) && (s->rest_day == (uint32_t)day);
+    return world_endless_active() && (s != NULL) && (day > 0) && (s->rest_day == (uint32_t)day);
 }
 
 int world_pentagram_rest_wait(PlayerNumber plyr_idx)
@@ -593,7 +593,7 @@ TbBool world_pentagram_omen_text(PlayerNumber plyr_idx, char *buf, size_t len)
 {
     const struct WorldPentagram *s = world_pentagram_state(plyr_idx);
     const long tomorrow = world_day_number() + 1;
-    if (!world_mode_active() || world_is_day() || (s == NULL) || (world_pentagram_fx(plyr_idx, WFX_OMEN) <= 0) ||
+    if (!world_endless_active() || world_is_day() || (s == NULL) || (world_pentagram_fx(plyr_idx, WFX_OMEN) <= 0) ||
         ((s->omen & 0xFF) == 0) || ((s->omen >> 8) != (uint16_t)(tomorrow & 0xFF)))
         return false;
     const int raids = (s->omen & 0xFF) - 1;
@@ -805,7 +805,7 @@ static void wpg_test_turn(void)
 void world_pentagram_local_turn(void)
 {
     wpg_test_turn();
-    if (!world_mode_active() || (my_player_number >= PLAYERS_MAX) || !world_pentagram_sending())
+    if (!world_endless_active() || (my_player_number >= PLAYERS_MAX) || !world_pentagram_sending())
         return;
     if (wpg_sent_turn == game.play_gameturn)
         return;
@@ -900,7 +900,7 @@ static long wpg_strength_pct(double theirs, double ours)
 void world_pentagram_xp(PlayerNumber plyr_idx, enum WpgXpKind kind, long base, int enemy_level, PlayerNumber victim,
     MapSlabCoord slb_x, MapSlabCoord slb_y)
 {
-    if (!world_mode_active() || (base <= 0) || (plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX))
+    if (!world_endless_active() || (base <= 0) || (plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX))
         return;
     /* humans only: the world's computer keepers earned by the same rules from 2026-12-01; since 2026-12-02 their level
        follows the nearest human's instead (the user: "Let them level up as Player levels up"; world_keeper_ai.c

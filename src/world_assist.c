@@ -295,7 +295,7 @@ void world_assist_pin(PlayerNumber p, int where, int entry, int level)
 
 TbBool world_assist_locked(const struct Thing *t)
 {
-    if (!thing_exists(t) || t->owner >= PLAYERS_MAX || !world_mode_active())
+    if (!thing_exists(t) || t->owner >= PLAYERS_MAX || !world_endless_active())
         return false;
     const struct CreatureControl *c = creature_control_get_from_thing(t);
     if (creature_control_invalid(c) || !c->misdeed_id)
@@ -330,7 +330,7 @@ int world_assist_default(int mode,int area)
 TbBool world_assist_panel(PlayerNumber p,const char *edit,char *out,size_t size)
 {
     /* mp: server */
-    if (netstate_is_client() || !world_mode_active() || p<0 || p>=PLAYERS_COUNT || p>=PLAYERS_MAX ||
+    if (netstate_is_client() || !world_endless_active() || p<0 || p>=PLAYERS_COUNT || p>=PLAYERS_MAX ||
         !world_player_is_human(p) || !out || size<128) return false;
     struct Plan *a=&plans[p];
     const struct Status *s=&status[p];
@@ -402,7 +402,7 @@ void world_assist_command(int user, PlayerNumber p, const char *args)
 void world_assist_command_to(int user, PlayerNumber p, const char *args, void (*reply)(int,const char *))
 {
     /* mp: server */
-    if (netstate_is_client() || !world_mode_active() || p < 0 || p >= PLAYERS_COUNT || p >= PLAYERS_MAX ||
+    if (netstate_is_client() || !world_endless_active() || p < 0 || p >= PLAYERS_COUNT || p >= PLAYERS_MAX ||
         !world_player_is_human(p))
         return;
     struct Plan *a = &plans[p];
@@ -2568,7 +2568,7 @@ struct AssistOrders world_assist_plan(PlayerNumber p, int mode, struct Computer2
 {
     struct AssistOrders o = {0};
     /* mp: server */
-    if (!world_mode_active() || netstate_is_client() || mode < 0 || mode >= KaiA_COUNT ||
+    if (!world_endless_active() || netstate_is_client() || mode < 0 || mode >= KaiA_COUNT ||
         world_assist_mode(p) != mode || world_boss_player_away(p)) return o;
     const GameTurn now = game.play_gameturn;
     struct Plan *a = &plans[p];
