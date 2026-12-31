@@ -3638,8 +3638,8 @@ static void change_ownership_or_delete_object_thing_in_room(struct Room *room, s
 
         oldowner = thing->owner;
         thing->owner = newowner;
-        if (dm_match_active())
-            return; /* Deathmatch: captured Libraries do not take or lose spells */
+        if (dm_endless_active())
+            return; /* Endless Deathmatch: captured Libraries do not take or lose spells */
         if ((oldowner != game.neutral_player_num) && !world_progress_keeps_captured_spell(oldowner, book_thing_to_power_kind(thing))) {
             remove_power_from_player(book_thing_to_power_kind(thing), oldowner);
         }

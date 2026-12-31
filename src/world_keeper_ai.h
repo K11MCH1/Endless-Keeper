@@ -17,6 +17,8 @@ extern "C" {
 
 /** Each turn of an endless world (the simulation): awake computer keepers think now and then. */
 void world_keeper_ai_turn(void);
+/** Heart usable for planning, or INVALID_THING if unknown to the observing keeper. */
+const struct Thing *world_keeper_ai_known_heart(PlayerNumber observer, PlayerNumber owner);
 /** KeeperFX's attack plans ask before they march: true when this keeper's brain allows an assault on the victim now
  *  (always true outside endless worlds and for human keepers' assistants). */
 TbBool world_keeper_ai_may_attack(PlayerNumber plyr_idx, PlayerNumber victim);

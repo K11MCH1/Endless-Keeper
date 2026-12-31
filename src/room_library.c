@@ -230,14 +230,14 @@ TbBool research_needed(const struct ResearchVal *rsrchval, const struct Dungeon 
         }
         break;
     case RsCat_Trap:
-        if (dm_match_active() && (rsrchval->rkind > 0) && (rsrchval->rkind < TRAPDOOR_TYPES_MAX) &&
+        if (dm_endless_active() && (rsrchval->rkind > 0) && (rsrchval->rkind < TRAPDOOR_TYPES_MAX) &&
             ((dungeon->mnfct_info.trap_build_flags[rsrchval->rkind] & MnfBldF_Manufacturable) == 0))
         {
             return true;
         }
         break;
     case RsCat_Door:
-        if (dm_match_active() && (rsrchval->rkind > 0) && (rsrchval->rkind < TRAPDOOR_TYPES_MAX) &&
+        if (dm_endless_active() && (rsrchval->rkind > 0) && (rsrchval->rkind < TRAPDOOR_TYPES_MAX) &&
             ((dungeon->mnfct_info.door_build_flags[rsrchval->rkind] & MnfBldF_Manufacturable) == 0))
         {
             return true;
@@ -333,7 +333,7 @@ static void process_player_research(PlayerNumber plyr_idx)
         // No new research
         return;
     }
-    if (dm_match_active() && !world_dm_research_pay(plyr_idx))
+    if (dm_endless_active() && !world_dm_research_pay(plyr_idx))
         return; /* Deathmatch: the research starts once its gold cost is paid */
     if ((rsrchval->req_amount << 8) > dungeon->research_progress) {
         // Research in progress - not completed
@@ -442,14 +442,14 @@ static void process_player_research(PlayerNumber plyr_idx)
         }
         break;
     case RsCat_Trap:
-        if (dm_match_active() && (rsrchval->rkind > 0) && (rsrchval->rkind < TRAPDOOR_TYPES_MAX) &&
+        if (dm_endless_active() && (rsrchval->rkind > 0) && (rsrchval->rkind < TRAPDOOR_TYPES_MAX) &&
             set_trap_buildable_and_add_to_amount(plyr_idx, rsrchval->rkind, 1, 0))
         {
             research_completed = true;
         }
         break;
     case RsCat_Door:
-        if (dm_match_active() && (rsrchval->rkind > 0) && (rsrchval->rkind < TRAPDOOR_TYPES_MAX) &&
+        if (dm_endless_active() && (rsrchval->rkind > 0) && (rsrchval->rkind < TRAPDOOR_TYPES_MAX) &&
             set_door_buildable_and_add_to_amount(plyr_idx, rsrchval->rkind, 1, 0))
         {
             research_completed = true;
@@ -462,13 +462,13 @@ static void process_player_research(PlayerNumber plyr_idx)
 
     if(research_completed)
         send_research_complete_event(rsrchval, plyr_idx);
-    if (dm_match_active() && dungeon->dm_research_priority == dungeon->current_research_idx + 1)
+    if (dm_endless_active() && dungeon->dm_research_priority == dungeon->current_research_idx + 1)
         dungeon->dm_research_priority = 0;
     dungeon->research_progress -= (rsrchval->req_amount << 8);
     dungeon->last_research_complete_gameturn = get_gameturn();
 
     dungeon->current_research_idx = get_next_research_item(dungeon);
-    if (dm_match_active())
+    if (dm_endless_active())
     {
         dungeon->dm_research_paid = 0;
         dungeon->research_progress = 0;
@@ -532,7 +532,7 @@ void update_research(void)
 void research_found_room(PlayerNumber plyr_idx, RoomKind rkind)
 {
     /* Endless keepers can use captured rooms, but only progression and world rules grant the plans. */
-    if (world_progress_active() && world_player_is_human(plyr_idx))
+    if (world_progress_active() && !dm_classic_active() && world_player_is_human(plyr_idx))
         return;
     struct Dungeon* dungeon = get_dungeon(plyr_idx);
      // Player got room to build instantly

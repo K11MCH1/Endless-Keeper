@@ -459,13 +459,16 @@ int main(void)
         dm_match_rules(&legacy, &match);
         assert(match.v[WgrR_Gold] == 0);
         assert(dm_start_resource(&match.generation, WoMoney, 0) == 4000);
-        assert(dm_start_resource(&match.generation, WoMoney, 1) == 8000);
+        assert(dm_start_resource(&match.generation, WoMoney, !classic) == (classic ? 4000 : 8000));
+        assert((match.v[WgrR_CreatureXp] == 0) == classic);
     }
     const int gold_choices[] = {4000, 2000, 4000, 10000, 25000, 50000};
     const int imp_choices[] = {2, 4, 8, 12, 13, 20};
+    for (int classic = 0; classic <= 1; ++classic)
     for (int k = 0; k < DmStartChoices; ++k)
     {
         struct DmSetup custom = setup;
+        dm_set_classic(&custom.rules.world, classic);
         custom.opponents = DmMaxAI;
         dm_set_start_choice(&custom.rules.world.generation, WoMoney, k);
         dm_set_start_choice(&custom.rules.world.generation, WoImps, k);
@@ -473,7 +476,10 @@ int main(void)
         dm_match_rules(&custom, &opts);
         world_game_rules_to_text(&opts, text, sizeof(text));
         assert(world_game_rules_from_text(text, &decoded));
-        world = wg_dm_world(42, WG_GENERATOR_LATEST, &decoded.generation, DmMaxRealms);
+        assert(dm_rules_classic(&decoded) == classic);
+        assert(world_rules_creature_cap_with_in(&decoded, 1) == (classic ? 200 : 30));
+        assert(world_rules_creature_cap_with_in(&decoded, 15) == (classic ? 200 : 30));
+        world = wg_dm_world(42, WG_GENERATOR_LATEST, &decoded.generation, DmMaxRealms, dm_rules_classic(&decoded));
         assert(world);
         assert(dm_realm_count(decoded.reserved) == DmMaxRealms);
         const int sides[] = {DmMinSide, DmDefaultSide, DmMaxSide};
@@ -538,7 +544,7 @@ int main(void)
             }
             assert(chunk.slabs[center + 6 * dir] == WgS_Portal);
             assert(chunk.owners[center + 6 * dir] == WgO_Neutral);
-            const int multiplier = (humans & (1u << seat)) ? 1 : 2;
+            const int multiplier = classic || (humans & (1u << seat)) ? 1 : 2;
             assert(chunk.struct_count == 1 && chunk.structs[0].money == gold_choices[k] * multiplier);
             assert(chunk.thing_count == imp_choices[k] * multiplier);
             for (int i = 0; i < chunk.thing_count; ++i)

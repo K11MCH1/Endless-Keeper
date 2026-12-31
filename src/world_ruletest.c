@@ -145,6 +145,7 @@
 #include "config_strings.h"
 #include "world_game_rules.h"
 #include "dm_lobby.h"
+#include "world_dm_arena.h"
 #include "world_creature_window.h"
 #include "world_imp_heal.h"
 #include "engine_camera.h"
@@ -776,13 +777,71 @@ static long rt_dm_yield(const struct Thing *imp, SlabKind kind)
     return total;
 }
 
+static TbBool rt_dm_research(const struct Dungeon *d, TbBool classic)
+{
+    if (!classic) {
+        for (int j = 0; j < d->research_num; ++j)
+            if (!world_dm_research_info(&d->research[j])) return false;
+        return true;
+    }
+    const struct Dungeon *first = get_dungeon(dm_player(0));
+    if (!d->research_num || d->research_num != first->research_num ||
+        memcmp(d->research,first->research,d->research_num * sizeof(d->research[0]))) return false;
+    TbBool training = false;
+    for (int j = 0; j < d->research_num; ++j) {
+        const struct ResearchVal *entry = &d->research[j];
+        if (entry->rtyp == RsCat_Trap || entry->rtyp == RsCat_Door) return false;
+        if (entry->rtyp == RsCat_Room && entry->rkind == RoK_TRAINING && entry->req_amount == 1000)
+            training = true;
+    }
+    const int alarm = get_id(trap_desc,"ALARM"), wood = get_id(door_desc,"WOOD");
+    return training && d->research[0].rtyp == RsCat_Power && d->research[0].rkind == PwrK_HAND &&
+        d->research[0].req_amount == 250 && alarm > 0 && wood > 0 &&
+        !!(d->mnfct_info.trap_build_flags[alarm] & MnfBldF_Manufacturable) ==
+            !!world_rules_item_on(world_game_rules_item_find(WgrI_Trap,"ALARM")) &&
+        !!(d->mnfct_info.door_build_flags[wood] & MnfBldF_Manufacturable) ==
+            !!world_rules_item_on(world_game_rules_item_find(WgrI_Door,"WOOD"));
+}
+
 static void rt_deathmatch_server(void)
 {
-    if (game.play_gameturn == 25 && !netstate_dedicated()) set_menu_mode(GMnu_QUERY);
+    static long damaged_health;
+    // AI keepers can spend gold on the very first playable turn. Remote humans
+    // take their seats later, when the loading barrier opens.
+    if (game.play_gameturn == 0 || game.play_gameturn == 3) {
+        const TbBool bots = game.play_gameturn == 0;
+        const struct DmRoster *roster = &dm_room.roster;
+        const struct WgOptions *settings = &dm_room.rules.generation;
+        int correct = 0, checked = 0;
+        for (int i = 0; i < roster->count; ++i) {
+            if (!!roster->member[i].bot != bots) continue;
+            ++checked;
+            const int multiplier = bots && !dm_rules_classic(&dm_room.rules) ? 2 : 1;
+            const int gold = dm_start_resource(settings,WoMoney,0) * multiplier;
+            const int imps = dm_start_resource(settings,WoImps,0) * multiplier;
+            const struct Dungeon *d = get_dungeon(dm_player(i));
+            if (d->total_money_owned == gold && d->num_active_diggers == imps) ++correct;
+            else SYNCLOG("Deathmatch test: seat %d has %ld gold and %d workers, expected %d and %d",
+                i,(long)d->total_money_owned,(int)d->num_active_diggers,gold,imps);
+        }
+        if (checked) rt_check(bots ? "ai_resources" : "resources",correct == checked,
+            "%d of %d correct starting gold and workers",correct,checked);
+    }
+    if (game.play_gameturn == 25) {
+        if (!netstate_dedicated()) set_menu_mode(GMnu_QUERY);
+        struct Thing *heart = find_players_dungeon_heart(dm_player(0));
+        if (thing_exists(heart)) {
+            heart->health -= 200;
+            heart->last_turn_damaged = game.play_gameturn;
+            damaged_health = heart->health;
+        }
+    }
     if (game.play_gameturn != 100) return;
     rt_dm_cheats();
     const struct DmRoster *r = &dm_room.roster;
     int hearts = 0, factions = 0, errors = 0, seated = 0, workers = 0, portals = 0;
+    const TbBool classic = dm_rules_classic(&dm_room.rules);
+    int limits = 0, queues = 0;
     for (int i = 0; i < r->count; ++i) {
         const PlayerNumber p = dm_player(i);
         const struct Thing *heart = find_players_dungeon_heart(p);
@@ -801,6 +860,8 @@ static void rt_deathmatch_server(void)
             }
         }
         const struct Dungeon *d = get_dungeon(p);
+        if (d->max_creatures_attracted == (classic ? 200 : 30)) ++limits;
+        if (rt_dm_research(d,classic)) ++queues;
         const ThingModel worker = get_players_special_digger_model(p);
         if (worker > 0 && d->num_active_diggers && d->owned_creatures_of_model[worker]) ++workers;
         else SYNCLOG("Deathmatch test: seat %d, player %d missing worker %d",i,(int)p,(int)worker);
@@ -872,8 +933,29 @@ static void rt_deathmatch_server(void)
         rt_check("query",shown == (1u << r->count)-1,"matching keeper colours, seat mask %x",shown);
     }
     rt_dm_exploration();
-    const TbBool classic = dm_rules_classic(&dm_room.rules);
     const PlayerNumber host = dm_player(0);
+    const struct Thing *home = find_players_dungeon_heart(host);
+    int hidden_hearts = 0, known_hearts = 0, revealed_hearts = 0;
+    for (int i = 1; i < r->count && thing_exists(home); ++i) {
+        const PlayerNumber observer = dm_player(i);
+        if (!r->member[i].bot || thing_revealed(home, observer)) continue;
+        ++hidden_hearts;
+        if (thing_exists(world_keeper_ai_known_heart(observer,host))) ++known_hearts;
+        struct Map *tile = get_map_block_at(home->mappos.x.stl.num,home->mappos.y.stl.num);
+        const struct Map saved = *tile;
+        reveal_map_block(tile,observer);
+        if (world_keeper_ai_known_heart(observer,host) == home) ++revealed_hearts;
+        *tile = saved;
+    }
+    rt_check("fog",known_hearts == (classic ? 0 : hidden_hearts) && revealed_hearts == hidden_hearts,
+        "%d of %d AI see host Heart through fog, %d after discovery",known_hearts,hidden_hearts,revealed_hearts);
+    // From turn 25 to 100 KeeperFX heals nine times. Endless is still on cooldown.
+    const long healed = thing_exists(home) ? home->health - damaged_health : -1;
+    rt_check("healing",healed == (classic ? 36 : 0),"Heart recovered %ld health",healed);
+    rt_check("limit",limits == r->count,"%d of %d keeper limits",limits,r->count);
+    rt_check("research",queues == r->count,"%d of %d research queues",queues,r->count);
+    rt_check("training",world_rules_train_xp(host,100) == (classic ? 100 : 1000),
+        "100 base training XP gives %ld",world_rules_train_xp(host,100));
     struct Thing *imp = thing_get(get_dungeon(host)->digger_list_start);
     struct CreatureControl *ctrl = creature_control_get_from_thing(imp);
     if (!creature_control_invalid(ctrl)) {

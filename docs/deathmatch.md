@@ -30,12 +30,23 @@ Click or tap outside a dropdown to dismiss it. **Cancel** at the bottom of Game 
 
 The host's next lobby restores the applied rules, map, generated seed, size and biome, AI style, open and empty slots, and the host and AI teams, colours and factions. If a saved custom map is unavailable or no longer fits the roster, the lobby chooses a compatible board. Guests return to open slots. Spawn claims, chat, readiness and reconnect tickets belong to the individual match. Joining another host leaves local preferences alone.
 
-The first tab, **General**, sets starting gold and imps. Choose 2,000, 4,000, 10,000, 25,000 or 50,000 gold. A saved zero start resets to 4,000. Each AI starts with twice the selected gold and imps. **Friendly Fire** starts off, protecting allies from damage. **Allow Computer Assist** starts on. Turning it off prevents human players from using the assistant and leaves AI opponents in play.
+The first tab, **General**, sets starting gold and imps. Choose 2,000, 4,000, 10,000, 25,000 or 50,000 gold. A saved zero start resets to 4,000. **Friendly Fire** starts off, protecting allies from damage. **Allow Computer Assist** starts on. Turning it off prevents human players from using the assistant and leaves AI opponents in play.
 
-**Ruleset** has two choices.
+**Ruleset** determines how keepers start and progress.
 
-* **Endless** keeps accelerated training, mining XP, room and trap upgrades, interactive room and Heart panels, creature window and optional day, season and quake events.
-* **Classic** uses ordinary training and creature level curves up to level 10, automatic research without gold fees, and Workshop crates. It disables mining XP, automatic imp healing at the Heart, the room and Heart menus and their floating icons, the Rap Sheet, and the Endless events. Switching back restores the host's event choices.
+| Rule | Classic | Endless |
+| --- | --- | --- |
+| AI starting gold and imps | Same as humans | Twice the selected amounts |
+| Creature limit per keeper | 200 | 30 |
+| Heart regeneration | KeeperFX settings, 4 health every 8 turns by default | Accelerated after a damage cooldown |
+| AI targeting | Must discover an enemy Heart first | Can locate Hearts through fog |
+| Human training XP | 1× | 10× |
+| Library | KeeperFX research order and point costs, no gold fees | Custom research projects and gold fees |
+| Enabled doors and traps | Manufactured as Workshop crates | Library research unless unlocked at the start |
+
+Extra portals do not raise either creature limit. Classic Libraries use the research list in `rules.cfg`, skip disabled or already unlocked items and carry surplus points forward.
+
+Classic creatures follow KeeperFX level curves up to level 10. Classic disables mining XP, automatic imp healing at the Heart, room and trap upgrades, room and Heart menus and their floating icons, the creature window, the Rap Sheet and Endless events. Switching back restores the host's event choices.
 
 Both rulesets use KeeperFX mining yields and loose gold values. Gold and dense gold run out. Gems remain renewable.
 

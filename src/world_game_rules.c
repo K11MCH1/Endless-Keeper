@@ -297,6 +297,12 @@ void dm_match_rules(const struct DmSetup *setup, struct WorldGameRules *rules)
 {
     *rules = setup->rules.world;
     dm_normalize_economy(rules);
+    // Deathmatch maps have no MAX_CREATURES script. Use the KeeperFX default for every Classic seat.
+    if (dm_rules_classic(rules))
+    {
+        world_game_rules_set_number(rules, WgrN_CreatureCap, 200);
+        rules->v[WgrR_CreatureXp] = 0;
+    }
     rules->reserved = DmDuelTag + (setup->opponents - 1) * DmProfiles + setup->style;
     rules->v[DmOutIndex] = rules->v[DmOutHighIndex] = 0;
 }
@@ -714,6 +720,11 @@ TbBool world_uses_endless_rules(void)
 TbBool dm_classic_active(void)
 {
     return dm_match_active() && dm_rules_classic(wgr());
+}
+
+TbBool dm_endless_active(void)
+{
+    return dm_match_active() && !dm_rules_classic(wgr());
 }
 
 enum DmOutcome dm_match_result(void)

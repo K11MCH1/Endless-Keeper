@@ -30,7 +30,7 @@ struct DmSetup {
     uint8_t teams[DmMaxRealms]; /* zero means free for all */
 };
 
-/* Basic Library research in Deathmatch: the approved order, level 1 to 5. */
+/* Basic Library research in Endless Deathmatch: the approved order, level 1 to 5. */
 struct DmResearchInfo {
     uint8_t kind;        /* enum WgrItemKind */
     uint8_t level;       /* 1 to 5 */
@@ -68,6 +68,7 @@ void dm_record_eliminations(unsigned mask);
 /* Live match state is carried by the world's existing rules snapshot. */
 TbBool dm_match_active(void);
 TbBool dm_classic_active(void);
+TbBool dm_endless_active(void);
 TbBool dm_resources_shown(const struct WorldGameRules *rules);
 void dm_set_resources_shown(struct WorldGameRules *rules, TbBool shown);
 TbBool dm_rules_classic(const struct WorldGameRules *rules);
