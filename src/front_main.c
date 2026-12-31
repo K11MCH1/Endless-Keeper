@@ -58,6 +58,7 @@
 #include "net_state.h"
 #include "ui_molten.h"
 #include "ui_edit.h"
+#include "bflib_string.h"
 #include "ui_safe_area.h"
 #include "world_menu.h"
 #include "frontmenu_saves.h"
@@ -1018,7 +1019,7 @@ static void fm_click(struct GuiButton *gbtn)
         dm_start_match();
         break;
     case FmI_Deathmatch:
-        dm_open_lobby(*net_player_name ? net_player_name : net_config_info.net_player_name,NULL);
+        dm_open_lobby(*net_player_name ? net_player_name : net_config_info.net_player_name,NULL,0);
         break;
     case FmI_DmBack: case FmI_DmGenerate:
     case FmI_DmRole: case FmI_DmSize: case FmI_DmRoll:
@@ -2242,7 +2243,7 @@ TbBool front_main_test_step(char cmd, int arg)
     case 'v': /* Deathmatch fixtures: no socket is opened by filling the roster. */
         if (arg == 0) {
             const char *nick = getenv("KFX_DM_GUEST");
-            front_dm_join(nick && *nick ? nick : "Guest","127.0.0.1");
+            front_dm_join(nick && *nick ? nick : "Guest","127.0.0.1",DmPort);
             return true;
         }
         if (!dm.home) return false;
@@ -2265,8 +2266,13 @@ TbBool front_main_test_step(char cmd, int arg)
             } else if (arg == 9) wheel_scrolled_down = true;
             SYNCLOG("Deathmatch test: list offset %d, limit %d",dm.offset,list->limit);
         } else if ((arg == 8 || arg == 10) && fm_input_is_mine() && fm_id(input_button) == FmI_DmSeed) {
-            SDL_strlcpy(dm.seed,arg == 8 ? "12345678" : "123456789",sizeof(dm.seed));
-            input_field_pos = strlen(dm.seed);
+            /* Exercise the editor's actual capacity, including a ninth keystroke. */
+            dm.seed[0] = '\0';
+            input_field_pos = 0;
+            for (char digit[2] = "1"; digit[0] <= (arg == 8 ? '8' : '9'); ++digit[0]) {
+                if (LbLocTextStringInsert(dm.seed,digit,input_field_pos,input_button->maxval))
+                    ++input_field_pos;
+            }
         } else if (arg == 15 && dm.dropdown) {
             /* Tap outside a popup, directly over a background control. */
             const struct FmPage *p = fm_page();
@@ -2440,7 +2446,7 @@ static struct GuiButtonInit fm_create_buttons[] = {
   DM_ROW(7), DM_ROW(8), DM_ROW(9), DM_ROW(10), DM_ROW(11), DM_ROW(12), DM_ROW(13), DM_ROW(14), DM_ROW(15),
   DM_CONTROL(FmI_Choice+DmMaxRealms), DM_CONTROL(FmI_DmBulk), DM_CONTROL(FmI_General), DM_CONTROL(FmI_TeamChat), DM_CONTROL(FmI_Send),
   DM_CONTROL(FmI_Ready), DM_CONTROL(FmI_MapType), DM_CONTROL(FmI_SelectMap), DM_CONTROL(FmI_Biome),
-#define DM_ENTRY(id, field) { LbBtnT_EditBox, -3, 0, 0, fm_input_done, NULL, frontend_over_button, id, 999, 100, 999, 100, 300, 28, fm_draw, 0, GUIStr_Empty, 0, {.str = field}, sizeof(field) - 1, fm_place }
+#define DM_ENTRY(id, field) { LbBtnT_EditBox, -3, 0, 0, fm_input_done, NULL, frontend_over_button, id, 999, 100, 999, 100, 300, 28, fm_draw, 0, GUIStr_Empty, 0, {.str = field}, sizeof(field), fm_place }
   DM_ENTRY(FmI_Chat,dm.line), DM_ENTRY(FmI_DmSeed,dm.seed), DM_CONTROL(FmI_DmGenerate),
 #undef DM_ENTRY
 #undef DM_ROW

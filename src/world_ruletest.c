@@ -759,6 +759,23 @@ static void rt_dm_cheats(void)
     }
 }
 
+/* Run the mining calculation on private slabs so the test also exercises the
+ * last-hit remainder. Gems give a per-hit amount and keep their health. */
+static long rt_dm_yield(const struct Thing *imp, SlabKind kind)
+{
+    struct SlabMap slab = {.kind = kind, .owner = game.neutral_player_num};
+    slab.health = game.block_health[get_slab_kind_stats(kind)->block_health_index];
+    const long damage = calculate_damage_did_to_slab_with_single_hit(imp,&slab);
+    if (damage <= 0 || slab.health <= 0 || slab.health > 1000) return -1;
+    const TbBool renewable = slab_kind_is_indestructible(kind);
+    long total = 0;
+    do {
+        if (!renewable) slab.health -= damage;
+        total += world_rules_gold(imp->owner,calculate_gold_digged_out_of_slab_with_single_hit(damage,&slab));
+    } while (!renewable && slab.health > 0);
+    return total;
+}
+
 static void rt_deathmatch_server(void)
 {
     if (game.play_gameturn == 25 && !netstate_dedicated()) set_menu_mode(GMnu_QUERY);
@@ -874,9 +891,24 @@ static void rt_deathmatch_server(void)
         "classic %d, training cap %d",classic,world_creature_level_cap(host));
     rt_check("ruleset",classic == dm_classic_active() && classic != world_leveling_on(host,0) &&
         classic != world_leveling_on(host,1) && classic != world_workshop_room_rules(host) &&
-        (netstate_dedicated() || classic != world_creature_window_used()) && classic != world_rules_gold_unlimited(host),
+        (netstate_dedicated() || classic != world_creature_window_used()),
         "classic %d, library %d, workshop %d, creature window %d, unlimited gold %d",classic,
         world_leveling_on(host,0),world_workshop_room_rules(host),world_creature_window_used(),world_rules_gold_unlimited(host));
+    if (thing_exists(imp)) {
+        const long seam = rt_dm_yield(imp,SlbT_GOLD), dense = rt_dm_yield(imp,SlbT_DENSEGOLD);
+        const long gems = rt_dm_yield(imp,SlbT_GEMS);
+        rt_check("dm_gold",!world_rules_gold_unlimited(host) && seam == 1024 && dense == 3072 && gems == 8 &&
+            slab_kind_is_indestructible(SlbT_GEMS) && get_slab_kind_stats(SlbT_GEMS)->gold_held == 174,
+            "classic %d, finite seams %d, gold %ld, dense %ld, gems per hit %ld",classic,
+            !world_rules_gold_unlimited(host),seam,dense,gems);
+        struct Thing *pile = create_gold_pile(&imp->mappos,game.neutral_player_num,237);
+        const long initial = thing_exists(pile) ? pile->valuable.gold_stored : 0;
+        const long combined = thing_exists(pile) && add_gold_to_pile(pile,331) ? pile->valuable.gold_stored : 0;
+        rt_check("dm_pile",initial == 237 && combined == 568 && gold_object_typical_value(pile) == 200 &&
+            game.conf.rules[game.neutral_player_num].gameplay.gold_pile_maximum == 1024,
+            "dropped %ld, after adding 331 got %ld",initial,combined);
+        if (thing_exists(pile)) delete_thing_structure(pile,0);
+    }
     rt_check("friendly_fire",world_friendly_fire() == fire && !damage_errors,
         "friendly fire %d, %d damage policy errors",(int)fire,damage_errors);
     rt_check("assist",computer_assistant_allowed() == assist,"allow computer assist %d",(int)assist);

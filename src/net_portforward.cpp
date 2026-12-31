@@ -67,10 +67,27 @@ enum PortForwardMethod {
     PORT_FORWARD_UPNP
 };
 
-static enum PortForwardMethod active_method = PORT_FORWARD_NONE;
-static uint16_t mapped_port = 0;
+/* Lobby and simulation sockets coexist through loading, play and reconnects.
+   Keep leases independent, but serialize router operations on the same task chain. */
+struct UdpForward {
+    PortForwardMethod active_method = PORT_FORWARD_NONE;
+    uint16_t mapped_port = 0;
+    struct UPNPUrls upnp_urls = {};
+    struct IGDdatas upnp_data = {};
+    char upnp_lanaddr[64] = {};
+    unsigned long natpmp_renewed_ms = 0;
+    unsigned int asked = 0;
+    std::atomic<uint32_t> mapping_generation{0};
+
+    int natpmp_add_port_mapping(uint16_t port);
+    void add(uint16_t port);
+    void remove();
+    void set(uint16_t port);
+    void keep();
+};
+
+static UdpForward game_forward, lobby_forward;
 static std::future<void> mapping_task;
-static std::atomic<uint32_t> mapping_generation = 0;
 
 /* what the last try gave, for the server's admin (read on the game thread, written on the mapping thread) */
 static std::mutex status_mutex;
@@ -101,10 +118,6 @@ uint32_t port_forward_status(char *text, size_t size, int *forwarded)
         *forwarded = status_forwarded;
     return status_generation;
 }
-
-static struct UPNPUrls upnp_urls;
-static struct IGDdatas upnp_data;
-static char upnp_lanaddr[64];
 
 static natpmp_t natpmp;
 
@@ -162,7 +175,7 @@ static int is_cgnat_detected() {
 }
 #endif
 
-static int natpmp_add_port_mapping(uint16_t port) {
+int UdpForward::natpmp_add_port_mapping(uint16_t port) {
     clock_t start_time = LbTimerClock();
     if (initnatpmp(&natpmp, 0, 0) < 0) {
         LbNetLog("NAT-PMP: Failed to initialize\n");
@@ -247,7 +260,7 @@ static int natpmp_add_port_mapping(uint16_t port) {
     return 1;
 }
 
-static void port_forward_add_mapping_internal(uint16_t port)
+void UdpForward::add(uint16_t port)
 {
     if (is_cgnat_detected()) {
         LbNetLog("CGNAT detected, automatic port forwarding unavailable\n");
@@ -317,7 +330,7 @@ static void port_forward_add_mapping_internal(uint16_t port)
     active_method = PORT_FORWARD_UPNP;
 }
 
-static void port_forward_remove_mapping(void)
+void UdpForward::remove()
 {
     if (active_method == PORT_FORWARD_NONE || mapped_port == 0) {
         return;
@@ -360,8 +373,18 @@ static void port_forward_remove_mapping(void)
 
 void port_forward_set_mapping(uint16_t port)
 {
+    game_forward.set(port);
+}
+
+void port_forward_set_lobby_mapping(uint16_t port)
+{
+    lobby_forward.set(port);
+}
+
+void UdpForward::set(uint16_t port)
+{
     uint32_t generation = ++mapping_generation;
-    mapping_task = std::async(std::launch::async, [previous = std::move(mapping_task), port, generation]() mutable {
+    mapping_task = std::async(std::launch::async, [this, previous = std::move(mapping_task), port, generation]() mutable {
         if (previous.valid()) {
             previous.wait();
             previous = {};
@@ -375,10 +398,12 @@ void port_forward_set_mapping(uint16_t port)
             return;
         }
 #endif
-        port_forward_remove_mapping();
+        remove();
+        natpmp_renewed_ms = 0;
+        asked = 0;
         if (port != 0 && generation == mapping_generation) {
             set_status(0, "asking the router to forward UDP port %u", port);
-            port_forward_add_mapping_internal(port);
+            add(port);
         } else if (port == 0) {
             set_status(0, "%s", "");
         }
@@ -558,10 +583,8 @@ static int upnp_ask_again(const struct UPNPUrls *urls, const struct IGDdatas *da
     return 1;
 }
 
-static void keep_udp_forward(void)
+void UdpForward::keep()
 {
-    static unsigned long natpmp_renewed_ms = 0;
-    static unsigned int asked = 0;
     if ((mapped_port == 0) || (active_method == PORT_FORWARD_NONE)) {
         return;
     }
@@ -643,14 +666,12 @@ void port_forward_keepalive(void)
     /* each look goes after whatever its port's task is doing (the same chain as setting and removing a forward),
        and is dropped when the port has been set anew meanwhile */
     {
-        const uint32_t generation = mapping_generation;
-        mapping_task = std::async(std::launch::async, [previous = std::move(mapping_task), generation]() mutable {
+        const uint32_t game_gen = game_forward.mapping_generation;
+        const uint32_t lobby_gen = lobby_forward.mapping_generation;
+        mapping_task = std::async(std::launch::async, [previous = std::move(mapping_task), game_gen, lobby_gen]() mutable {
             if (previous.valid()) {
                 previous.wait();
                 previous = {};
-            }
-            if (generation != mapping_generation) {
-                return;
             }
 #ifdef _WIN32
             WSADATA data;
@@ -658,7 +679,8 @@ void port_forward_keepalive(void)
                 return;
             }
 #endif
-            keep_udp_forward();
+            if (game_gen == game_forward.mapping_generation) game_forward.keep();
+            if (lobby_gen == lobby_forward.mapping_generation) lobby_forward.keep();
 #ifdef _WIN32
             WSACleanup();
 #endif

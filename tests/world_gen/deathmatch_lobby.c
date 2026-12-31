@@ -9,6 +9,11 @@
 /* No external discovery or simulation. Isolate the preferences file. */
 static char test_dir[] = "/tmp/dm-test-XXXXXX";
 static int listed, capacity, away;
+static uint16_t lobby_port;
+static int renewals;
+void port_forward_set_lobby_mapping(uint16_t port) { assert(!port || !lobby_port); lobby_port = port; }
+void port_forward_keepalive(void) { ++renewals; }
+void dm_normalize_economy(struct WorldGameRules *rules) {}
 void wnet_server_end(void) {}
 void wnet_server_set_locked(TbBool locked) { assert(!locked); }
 void wnet_server_begin(const char *title, int port) { assert(dm_world_title(title) && port == DmPort); }
@@ -111,6 +116,12 @@ static void submit(struct Client *c, int cmd, int seat, int value)
 int main(void)
 {
     assert(mkdtemp(test_dir));
+    /* World List joins use the advertised port. Only a listener may request a mapping. */
+    assert(!dm_connect("Guest","127.0.0.1",0));
+    assert(!dm_connect("Guest","127.0.0.1",65536));
+    assert(dm_connect("Guest","127.0.0.1",DmPort+1));
+    assert(link_dm.peer[0]->address.port == DmPort+1 && !lobby_port);
+    dm_leave();
     assert(dm_host("Host",true));
     dm_command(DmcSlot,5,1);
     dm_command(DmcSlot,3,2);
@@ -135,7 +146,9 @@ int main(void)
     char path[256];
     save_folder_file("deathmatch-settings.bin",path,sizeof(path));
     assert(SDL_SaveFile(path,"bad",3));
+    assert(!lobby_port && !renewals);
     assert(dm_host("Host",false));
+    assert(lobby_port == DmPort);
     assert(roster->count == 1 && !roster->closed && !dm_room.rules.item[0]);
     dm_set_slots(DmMaxAI,0);
     assert(dm_room.roster.count == DmMaxRealms && open_slot() < 0);
@@ -244,7 +257,9 @@ int main(void)
     for (int i = 0; i < DmMaxAI; ++i) enet_host_destroy(clients[i].socket);
     dm_advertise();
     assert(away == DmMaxRealms && !listed && capacity == DmMaxRealms);
+    assert(lobby_port == DmPort && renewals);
     dm_leave();
+    assert(!lobby_port);
     assert(!remove(path) && !rmdir(test_dir));
     puts("Host preferences, 16 human seats, chat, permissions, Heart claims, readiness and reserved seat recovery passed");
     return 0;

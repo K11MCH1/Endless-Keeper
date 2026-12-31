@@ -37,7 +37,7 @@ struct DmRoom {
 };
 extern struct DmRoom dm_room;
 TbBool dm_host(const char *name, TbBool offline);
-TbBool dm_connect(const char *name, const char *address);
+TbBool dm_connect(const char *name, const char *address, int port);
 void dm_leave(void);
 const char *dm_world_title(const char *title);
 void dm_advertise(void);

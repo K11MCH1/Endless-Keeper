@@ -447,7 +447,21 @@ int main(void)
     }
     wg_world_destroy(world);
     /* Exercise the lobby snapshot and each seat, including the two DM-only high presets. */
-    const int gold_choices[] = {0, 2000, 4000, 10000, 25000, 50000};
+    /* Saved presets used to request unlimited mining and allow starting empty. */
+    assert(r->v[WgrR_Gold] == 0);
+    assert(dm_start_choice(WoMoney, 0) == -1);
+    struct DmSetup legacy = setup;
+    world_game_rules_set_choice(&legacy.rules.world, WgrR_Gold, 11);
+    wg_set(&legacy.rules.world.generation, WoMoney, 0);
+    for (int classic = 0; classic <= 1; ++classic) {
+        dm_set_classic(&legacy.rules.world, classic);
+        struct WorldGameRules match;
+        dm_match_rules(&legacy, &match);
+        assert(match.v[WgrR_Gold] == 0);
+        assert(dm_start_resource(&match.generation, WoMoney, 0) == 4000);
+        assert(dm_start_resource(&match.generation, WoMoney, 1) == 8000);
+    }
+    const int gold_choices[] = {4000, 2000, 4000, 10000, 25000, 50000};
     const int imp_choices[] = {2, 4, 8, 12, 13, 20};
     for (int k = 0; k < DmStartChoices; ++k)
     {

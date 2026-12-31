@@ -1,6 +1,6 @@
 # Deathmatch
 
-Open **Multiplayer → Deathmatch** to host a lobby. To join, go to **Multiplayer → World List** and choose a row marked **Deathmatch** in the Type column. Other worlds are marked **Endless**. Use the same build and game data on each device. The lobby uses UDP 5568 and the game normally uses UDP 5556, with fallbacks through 5559. The lobby can still be used offline against AI if the lobby port is busy.
+Open **Multiplayer → Deathmatch** to host a lobby. To join, go to **Multiplayer → World List** and choose a row marked **Deathmatch** in the Type column. Other worlds are marked **Endless**. **Refresh** checks the hub, local network and saved addresses again. Use the same build and game data on each device. The lobby uses UDP 5568 and the game normally uses UDP 5556, with fallbacks through 5559. Hosts request automatic router forwarding for both ports and keep the lobby open for reconnects during play. The lobby can still be used offline against AI if the lobby port is busy.
 
 The host occupies the first slot. Tap **Edit Slots** to pick **Open**, **AI** or **Empty**, then select the desired total. This keeps the humans in their seats. To adjust one slot, open the dropdown beside its name.
 
@@ -30,12 +30,14 @@ Click or tap outside a dropdown to dismiss it. **Cancel** at the bottom of Game 
 
 The host's next lobby restores the applied rules, map, generated seed, size and biome, AI style, open and empty slots, and the host and AI teams, colours and factions. If a saved custom map is unavailable or no longer fits the roster, the lobby chooses a compatible board. Guests return to open slots. Spawn claims, chat, readiness and reconnect tickets belong to the individual match. Joining another host leaves local preferences alone.
 
-The first tab, **General**, sets starting gold and imps. **Friendly Fire** starts off, protecting allies from damage. **Allow Computer Assist** starts on. Turning it off prevents human players from using the assistant and leaves AI opponents in play.
+The first tab, **General**, sets starting gold and imps. Choose 2,000, 4,000, 10,000, 25,000 or 50,000 gold. A saved zero start resets to 4,000. Each AI starts with twice the selected gold and imps. **Friendly Fire** starts off, protecting allies from damage. **Allow Computer Assist** starts on. Turning it off prevents human players from using the assistant and leaves AI opponents in play.
 
 **Ruleset** has two choices.
 
-* **Endless** preserves Deathmatch's accelerated economy, mining XP, room and trap upgrades, interactive room and Heart panels, creature window and optional day, season and quake events.
-* **Classic** uses finite gold, ordinary training and creature level curves up to level 10, automatic research without gold fees, and Workshop crates. It disables mining XP, automatic imp healing at the Heart, the room and Heart menus and their floating icons, the Rap Sheet, and the Endless events. Switching back restores the host's event choices.
+* **Endless** keeps accelerated training, mining XP, room and trap upgrades, interactive room and Heart panels, creature window and optional day, season and quake events.
+* **Classic** uses ordinary training and creature level curves up to level 10, automatic research without gold fees, and Workshop crates. It disables mining XP, automatic imp healing at the Heart, the room and Heart menus and their floating icons, the Rap Sheet, and the Endless events. Switching back restores the host's event choices.
+
+Both rulesets use KeeperFX mining yields and loose gold values. Gold and dense gold run out. Gems remain renewable.
 
 Both rulesets use the selected roster, factions, teams, technology restrictions, starting resources, bounded arena and Heart victory conditions. Deathmatch never starts Endless campaigns, Circles, progression books, raids or bosses.
 
@@ -61,7 +63,7 @@ Every arena has fixed boundaries. A solid, irregular rock rim seals all four sid
 
 Choose **Procedural** to adjust the **Map size** slider and **Biome**. The slider starts at **170 slabs** and moves in single slabs from 152 to 208. The host generates the entire board on release. Each size offers 16 starting points in opposite pairs, with adjacent Hearts at least 32 slabs apart. Use **New seed** to roll a new map. Diggable approaches link the perimeter and cross the centre.
 
-To reuse a seed, first choose the map size and biome in **Procedural**. Switch **Map Type** to **Seed** to lock those settings. Enter a number from 1 to 99999999 and select **Generate** or press Enter. Everyone sees the new map with its seed underneath. Switching directly from **Custom** to **Seed** uses 170 slabs and a random biome.
+To reuse a seed, first choose the map size and biome in **Procedural**. Switch **Map Type** to **Seed** to lock those settings. Enter up to eight digits from 1 to 99999999 and select **Generate** or press Enter. Everyone sees the new map with its seed underneath. Switching directly from **Custom** to **Seed** uses 170 slabs and a random biome.
 
 For a custom arena, place a file in the game's `multiplayer` directory or one directory below it. Choose **Custom → Select map**. Only the host needs the file. The lobby sends a compressed, full-resolution copy of the terrain. Joining players verify it against the host's map checksum and reuse it at launch. When only the older reduced preview arrives, the loading screen still downloads and verifies any missing arena. The cache contains terrain and Heart positions and holds up to sixteen arenas.
 

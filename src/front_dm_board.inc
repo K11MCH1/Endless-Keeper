@@ -19,11 +19,9 @@ static void dm_error(const char *key)
     snprintf(dm.info,sizeof(dm.info),"%s",world_text(key));
 }
 
-/* Use Create World's numeric seed range. Never turn invalid input into a
- * different map by hashing or truncating it. */
+/* The editor stops at eight characters. Require a positive decimal seed. */
 static unsigned dm_seed_value(void)
 {
-    if (strlen(dm.seed) > 8) return 0;
     unsigned value = 0;
     for (const char *s = dm.seed; *s; ++s) {
         if (*s < '0' || *s > '9') return 0;

@@ -276,6 +276,7 @@ static void wl_choose_row(int i);
 static void wl_connect_click(struct GuiButton *gbtn);
 static void wl_add_click(struct GuiButton *gbtn);
 static void wl_delete_click(struct GuiButton *gbtn);
+static void wl_refresh_click(struct GuiButton *gbtn);
 static void wl_join_click(struct GuiButton *gbtn);
 static char wp_text[WNET_NAME_MAX + 128] = ""; /* the invite box's question */
 /* the password box (wpw_open) */
@@ -452,6 +453,7 @@ void world_menu_test_tick(void)
     case 'r': wl_choose_row(arg); break;
     case 'j': wl_join_click(NULL); break;
     case 'e': wl_delete_click(NULL); break;
+    case 'V': wl_refresh_click(NULL); break;
     case 'h':
         if (arg > 0)
             snprintf(wl_server, sizeof(wl_server), "127.0.0.1:%d", arg);
@@ -1710,7 +1712,7 @@ static void wl_join_server(int i)
         char host[WNET_HOST_MAX];
         snprintf(host,sizeof(host),"%s",*sv->lan_host ? sv->lan_host : sv->host);
         wl_follow_key = net_party_key = 0;
-        front_dm_join(wl_name,host);
+        front_dm_join(wl_name,host,sv->port);
         return;
     }
     /* co-op: in a party, the partner follows into the same world, and both logins carry the party's key */
@@ -2028,6 +2030,16 @@ static void wl_join_maintain(struct GuiButton *gbtn)
         gbtn->flags &= ~LbBtnF_Enabled;
 }
 
+static void wl_draw_refresh(struct GuiButton *gbtn)
+{
+    wl_action_button(gbtn, world_text("Refresh"));
+}
+
+static void wl_refresh_click(struct GuiButton *gbtn)
+{
+    wnet_menu_refresh();
+}
+
 static void wl_draw_back(struct GuiButton *gbtn)
 {
     wl_action_button(gbtn, world_text("Back"));
@@ -2064,9 +2076,10 @@ static struct GuiButtonInit wl_buttons[] = {
   { LbBtnT_EditBox,     BID_DEFAULT,    0, 0, wl_direct_done, NULL, frontend_over_button, 0, 122, 484, 122, 484, 342,  26, wl_draw_entry,          0, GUIStr_Empty, 0, {.str = wl_direct}, sizeof(wl_direct) - 1, NULL },
   { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_connect_click, NULL, frontend_over_button, 0, 476, 482, 476, 482, 150, 30, wl_draw_connect,      0, GUIStr_Empty, 0, {2},  0, wl_direct_maintain },
   { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_add_click,   NULL, frontend_over_button, 0, 636, 482, 636, 482, 150,  30, wl_draw_add,            0, GUIStr_Empty, 0, {4},  0, wl_direct_maintain },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_join_click,  NULL, frontend_over_button, 0,  88, 534,  88, 534, 200,  46, wl_draw_join,           0, GUIStr_Empty, 0, {5},  0, wl_join_maintain },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_delete_click,NULL, frontend_over_button, 0, 300, 534, 300, 534, 200,  46, wl_draw_delete,         0, GUIStr_Empty, 0, {3},  0, wl_delete_maintain },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, frontend_change_state, NULL, frontend_over_button, FeSt_ENDLESS_MENU, 512, 534, 512, 534, 200, 46, wl_draw_back, 0, GUIStr_Empty, 0, {6}, 0, NULL },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_join_click,  NULL, frontend_over_button, 0,  14, 534,  14, 534, 184,  46, wl_draw_join,           0, GUIStr_Empty, 0, {5},  0, wl_join_maintain },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_refresh_click,NULL, frontend_over_button, 0, 210, 534, 210, 534, 184,  46, wl_draw_refresh,        0, GUIStr_Empty, 0, {7},  0, NULL },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_delete_click,NULL, frontend_over_button, 0, 406, 534, 406, 534, 184,  46, wl_draw_delete,         0, GUIStr_Empty, 0, {3},  0, wl_delete_maintain },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, frontend_change_state, NULL, frontend_over_button, FeSt_ENDLESS_MENU, 602, 534, 602, 534, 184, 46, wl_draw_back, 0, GUIStr_Empty, 0, {6}, 0, NULL },
   {-1, BID_DEFAULT, 0, 0, NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, 0, NULL, 0, GUIStr_Empty, 0, {0}, 0, NULL },
 };
 

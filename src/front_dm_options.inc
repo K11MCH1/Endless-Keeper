@@ -247,12 +247,13 @@ static void dm_options_layout(struct FmPage *p, float x, float y, float u)
             snprintf(dm.computer[row], sizeof(dm.computer[row]), world_text("Each AI   %d"),
                 dm_start_resource(&dm.draft.generation, setting, 1));
             DM_ADD(FmK_Label,0,294,top,286,22,14,dm.computer[row]);
-            const float pitch = 586.f/DmStartChoices;
-            for (int i = 0; i < DmStartChoices; ++i)
+            const int first = row ? 0 : DmFirstGoldChoice;
+            const float pitch = 586.f/(DmStartChoices-first);
+            for (int i = first; i < DmStartChoices; ++i)
             {
                 const int value = dm_start_choice(setting, i);
                 snprintf(dm.amounts[row][i], sizeof(dm.amounts[row][i]), "%d", value);
-                struct FmEl *choice = DM_ADD(FmK_Button,FmI_DmRow+row*DmStartChoices+i,pitch*i,top+24,pitch-6,29,14,dm.amounts[row][i]);
+                struct FmEl *choice = DM_ADD(FmK_Button,FmI_DmRow+row*DmStartChoices+i,pitch*(i-first),top+24,pitch-6,29,14,dm.amounts[row][i]);
                 if (choice && value == current) choice->style = UmB_Primary;
             }
         }

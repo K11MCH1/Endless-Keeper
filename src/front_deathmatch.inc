@@ -25,7 +25,7 @@ static struct {
     char chat_rows_text[32][DmChatLen+24];
     int slot_order[DmMaxRealms], popup_slot;
     enum DmMapType map_type;
-    char seed[33];
+    char seed[9]; /* DM_ENTRY uses the buffer size for typing and paste. */
     struct DmSetup setup;
     char name[20], address[64], line[DmChatLen], title[96], size[64], info[112];
     char names[DmMaxRealms][64], team[DmMaxRealms][8], order[DmMaxRealms][8];
@@ -42,7 +42,7 @@ static struct {
     int icons[DmRows];
 } dm;
 
-static void dm_open_lobby(const char *name, const char *address)
+static void dm_open_lobby(const char *name, const char *address, int port)
 {
     dm_leave();
     memset(&dm,0,sizeof(dm));
@@ -53,7 +53,7 @@ static void dm_open_lobby(const char *name, const char *address)
     fm_create_back = address ? FeSt_WORLD_LIST : FeSt_MP_MENU;
     if (address) {
         SDL_strlcpy(dm.address,address,sizeof(dm.address));
-        dm.open = dm_connect(dm.name,dm.address);
+        dm.open = dm_connect(dm.name,dm.address,port);
     } else {
         dm.open = dm_host(dm.name,getenv("KFX_DM_OFFLINE") != NULL);
         if (!dm.open) {
@@ -70,9 +70,9 @@ static void dm_open_lobby(const char *name, const char *address)
     frontend_set_state(FeSt_SP_CREATE);
 }
 
-void front_dm_join(const char *name, const char *address)
+void front_dm_join(const char *name, const char *address, int port)
 {
-    dm_open_lobby(name,address);
+    dm_open_lobby(name,address,port);
 }
 
 static void dm_close_home(void)

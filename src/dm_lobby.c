@@ -595,6 +595,7 @@ static void close_lobby(void)
         link_dm.listed = false;
     }
     if (link_dm.net) {
+        if (dm_room.host) port_forward_set_lobby_mapping(0);
         for (int i = 0; i < DmMaxRealms; ++i)
             if (link_dm.peer[i]) enet_peer_disconnect_now(link_dm.peer[i],0);
         enet_host_destroy(link_dm.net);
@@ -662,12 +663,15 @@ static TbBool listen_lobby(void)
     link_dm.net = enet_host_create(ENET_ADDRESS_TYPE_IPV4,&addr,DmMaxRealms+4,1,0,0);
     if (!link_dm.net) { enet_deinitialize(); return false; }
     link_dm.net->intercept = dm_intercept;
+    port_forward_set_lobby_mapping(addr.port);
+    SYNCLOG("Deathmatch: lobby listening on UDP %u",(unsigned)addr.port);
     return true;
 }
 
 void dm_advertise(void)
 {
     if (!dm_room.host || !link_dm.net) return;
+    port_forward_keepalive();
     if (!link_dm.listed) {
         char title[WNET_TITLE_MAX];
         snprintf(title,sizeof(title),"DM-%08x%02x %s",(unsigned)roster->session,roster->epoch,roster->member[0].name);
@@ -709,6 +713,7 @@ static void load_preferences(void)
             return;
     link_dm.settings_crc = pref.checksum;
     dm_room.rules = pref.rules;
+    dm_normalize_economy(&dm_room.rules);
     roster->seed = pref.seed;
     roster->style = pref.style;
     roster->closed = pref.closed;
@@ -757,14 +762,15 @@ TbBool dm_host(const char *name, TbBool offline)
     return true;
 }
 
-TbBool dm_connect(const char *name, const char *address)
+TbBool dm_connect(const char *name, const char *address, int port)
 {
     dm_leave();
     link_dm.standby = -1;
     ENetAddress addr;
-    if (!address[0] || enet_initialize()) return false;
+    if (!address[0] || port < 1 || port > UINT16_MAX || enet_initialize()) return false;
     if (enet_address_set_host(&addr,ENET_ADDRESS_TYPE_IPV4,address) < 0) { enet_deinitialize(); return false; }
-    addr.port = DmPort;
+    addr.port = (uint16_t)port;
+    SYNCLOG("Deathmatch: connecting to lobby on UDP %d",port);
     link_dm.net = enet_host_create(ENET_ADDRESS_TYPE_IPV4,NULL,1,1,0,0);
     if (!link_dm.net) { enet_deinitialize(); return false; }
     link_dm.peer[0] = enet_host_connect(link_dm.net,&addr,1,DM_PROTOCOL);
@@ -987,7 +993,10 @@ void dm_poll(void)
     for (int budget = 128; budget > 0 && enet_host_service(link_dm.net,&e,0) > 0; --budget) {
         if (e.type == ENET_EVENT_TYPE_CONNECT) {
             enet_peer_timeout(e.peer,ENET_PEER_TIMEOUT_LIMIT,ENET_PEER_TIMEOUT_MINIMUM,PEER_TIMEOUT_MS);
-            if (!dm_room.host) send_to(e.peer,Hello,link_dm.name,sizeof(link_dm.name));
+            if (!dm_room.host) {
+                SYNCLOG("Deathmatch: lobby connected, requesting seat");
+                send_to(e.peer,Hello,link_dm.name,sizeof(link_dm.name));
+            }
             else if (e.data != DM_PROTOCOL) enet_peer_disconnect(e.peer,0);
             else {
                 e.peer->data = NULL;
@@ -1020,7 +1029,8 @@ void dm_poll(void)
     }
     if ((!roster->count && SDL_GetTicks()-link_dm.since > 10000) ||
         (dm_room.loading && SDL_GetTicks()-link_dm.since > 110000)) {
-        if (!dm_room.failed) WARNLOG("Deathmatch: timeout while waiting for host");
+        if (!dm_room.failed) WARNLOG("Deathmatch: timeout waiting for %s",roster->count ? "loading barrier" :
+            (link_dm.peer[0] && link_dm.peer[0]->state == ENET_PEER_STATE_CONNECTED ? "lobby roster" : "UDP connection to lobby"));
         dm_room.failed = true;
     }
     enet_host_flush(link_dm.net);

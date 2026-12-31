@@ -76,6 +76,7 @@ HitPoints dm_heart_regen(HitPoints hp, HitPoints top, GameTurn now, GameTurn dam
 enum DmOutcome dm_match_result(void);
 void dm_match_finish(enum DmOutcome outcome);
 
+void dm_normalize_economy(struct WorldGameRules *rules);
 void dm_setup_defaults(struct DmSetup *setup);
 int dm_map_span(const struct DmSetup *setup);
 TbBool dm_realms_hostile(const struct DmSetup *setup, int first, int second);

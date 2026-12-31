@@ -285,9 +285,18 @@ void dm_set_event(struct WorldGameRules *rules, enum DmEvent event, TbBool enabl
         rules->v[DmResultIndex] |= 16 << event;
 }
 
+/* Keep old host presets usable without carrying their unlimited seams or zero starts forward. */
+void dm_normalize_economy(struct WorldGameRules *rules)
+{
+    rules->v[WgrR_Gold] = 0; /* offset from KeeperFX gains */
+    if (dm_start_resource(&rules->generation, WoMoney, 0) == 0)
+        wg_set(&rules->generation, WoMoney, 4000);
+}
+
 void dm_match_rules(const struct DmSetup *setup, struct WorldGameRules *rules)
 {
     *rules = setup->rules.world;
+    dm_normalize_economy(rules);
     rules->reserved = DmDuelTag + (setup->opponents - 1) * DmProfiles + setup->style;
     rules->v[DmOutIndex] = rules->v[DmOutHighIndex] = 0;
 }
@@ -858,7 +867,7 @@ static long wgr_scaled(int rule, long value)
 
 long world_rules_gold(PlayerNumber plyr_idx, long gold)
 {
-    if (!world_uses_endless_rules() || (gold <= 0) || !world_player_is_human(plyr_idx))
+    if (!world_endless_active() || (gold <= 0) || !world_player_is_human(plyr_idx))
         return gold;
     if (world_rules_gold_unlimited(plyr_idx))
         return gold * 10;
@@ -867,7 +876,7 @@ long world_rules_gold(PlayerNumber plyr_idx, long gold)
 
 TbBool world_rules_gold_unlimited(PlayerNumber plyr_idx)
 {
-    return world_uses_endless_rules() && world_player_is_human(plyr_idx) &&
+    return world_endless_active() && world_player_is_human(plyr_idx) &&
         (world_game_rule(WgrR_Gold) == wgr_info[WgrR_Gold].nch - 1);
 }
 

@@ -32322,6 +32322,26 @@
 }, false },
 
 { {
+    /* ENG */ "Refresh",
+    /* CHI */ "刷新",
+    /* CHT */ "重新整理",
+    /* CZE */ "Obnovit",
+    /* DUT */ "Vernieuwen",
+    /* FRE */ "Actualiser",
+    /* GER */ "Aktualisieren",
+    /* ITA */ "Aggiorna",
+    /* JPN */ "更新",
+    /* KOR */ "새로고침",
+    /* LAT */ "Renova",
+    /* POL */ "Odśwież",
+    /* POR */ "Atualizar",
+    /* RUS */ "Обновить",
+    /* SPA */ "Actualizar",
+    /* SWE */ "Uppdatera",
+    /* UKR */ "Оновити",
+}, false },
+
+{ {
     /* ENG */ "Refresh status",
     /* CHI */ "刷新状态",
     /* CHT */ "重新整理狀態",

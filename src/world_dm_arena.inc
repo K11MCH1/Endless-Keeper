@@ -158,7 +158,7 @@ static int dm_portal_direction(const struct WgWorld *w, int seat)
  * delta is a DM-only extension, retained by the existing rules snapshot. */
 int dm_start_choice(int setting, int index)
 {
-    static const int gold[DmStartChoices] = {0, 2000, 4000, 10000, 25000, 50000};
+    static const int gold[DmStartChoices] = {-1, 2000, 4000, 10000, 25000, 50000};
     static const int imps[DmStartChoices] = {2, 4, 8, 12, 13, 20};
     if (index < 0 || index >= DmStartChoices) return -1;
     return setting == WoMoney ? gold[index] : setting == WoImps ? imps[index] : -1;

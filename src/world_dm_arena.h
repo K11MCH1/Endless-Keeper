@@ -4,7 +4,7 @@
 
 struct WgWorld;
 struct WgOptions;
-enum { DmStartChoices = 6 };
+enum { DmStartChoices = 6, DmFirstGoldChoice = 1 };
 int dm_start_choice(int setting, int index);
 void dm_set_start_choice(struct WgOptions *options, int setting, int index);
 int dm_start_resource(const struct WgOptions *options, int setting, int computer);
