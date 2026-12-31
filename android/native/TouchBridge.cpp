@@ -57,7 +57,7 @@ extern "C" int point_is_over_gui_menu(long x, long y); // gui_frontmenu.c (no he
 extern "C" void world_parchment_magnifier(TbBool held);
 extern "C" TbBool world_parchment_magnifier_icon_at(long x, long y);
 extern "C" TbBool KfxAndroidPointerPlace(struct Coord3d *pos, unsigned char *context, ThingIndex *under); // front_input.c
-static bool endlessMap() { return get_local_view_type() == PVT_MapScreen && world_mode_active(); }
+static bool endlessMap() { return !dm_result_visible() && get_local_view_type() == PVT_MapScreen && world_mode_active(); }
 // Endless Keeper (2026-11-28): the Pentagram's screen (Player Upgrades) - one finger drags the web as the mouse does,
 // a pinch zooms it round the fingers; nothing of the dungeon's camera or the hand while it is open.
 extern "C" TbBool world_pentagram_screen_open(void);
@@ -175,7 +175,7 @@ static uint64_t clickStartMs = 0;
  *  the main menu's live background runs: no finger is the world's. Those windows see a press only while the button
  *  is down when they look (2026-12-10, the user: their buttons and sliders reacted late or not at all). */
 static bool moltenOpen() {
-    return world_game_menu_open() || world_game_menu_front_open() || world_rules_screen_is_open() || world_social_screen_open()
+    return dm_result_visible() || world_game_menu_open() || world_game_menu_front_open() || world_rules_screen_is_open() || world_social_screen_open()
         || a_menu_window_is_active();
 }
 static void releaseClick() {
@@ -888,6 +888,7 @@ static Swipe swipe;
 static SwipeKind swipeAt(float x, float y) {
     const auto p = gamePosition(x, y);
     const long gx = static_cast<long>(p.x), gy = static_cast<long>(p.y);
+    if (dm_result_visible()) return dm_report_open() ? SwipeKind::Wheel : SwipeKind::None;
     if (world_game_menu_open() || world_game_menu_front_open()) return world_game_menu_swipe_at(gx, gy) ? SwipeKind::Wheel : SwipeKind::None;
     if (world_rules_screen_is_open()) return world_rules_screen_swipe_at(gx, gy) ? SwipeKind::Wheel : SwipeKind::None;
     if (frontend_menu_state == FeSt_WORLD_LIST || frontend_menu_state == FeSt_SP_WORLDS) return SwipeKind::Wheel;
@@ -946,6 +947,7 @@ static void stepSwipe(uint64_t now) {
 static bool barAt(float x, float y) {
     const auto p = gamePosition(x, y);
     const long gx = static_cast<long>(p.x), gy = static_cast<long>(p.y);
+    if (dm_result_visible()) return dm_report_bar_at(gx, gy);
     return world_game_menu_drag_at(gx, gy) || world_rules_screen_drag_at(gx, gy) || world_social_screen_bar_at(gx, gy)
         || world_side_panel_bar_at(gx, gy) || world_boss_bar_at(gx, gy) || world_keeper_panel_bar_at(gx, gy);
 }
@@ -961,6 +963,7 @@ static float stickX = 0, stickY = 0, lookX = 0, lookY = 0;
 static bool attackDown = false, possessing = false;
 struct PossessLayout { float w, h, panel; SDL_FPoint stick, attack, exit, view; float stickR, attackR, exitR; };
 static bool possessionActive() {
+    if (dm_result_visible()) return false;
     auto* player = get_my_player();
     if (!player || !local_state.camera.ready || get_local_view_type() != PVT_CreatureContrl || a_menu_window_is_active()) return false;
     const auto* ustate = get_local_user_state();

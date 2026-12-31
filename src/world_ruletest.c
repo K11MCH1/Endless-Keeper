@@ -806,6 +806,29 @@ static TbBool rt_dm_research(const struct Dungeon *d, TbBool classic)
 static void rt_deathmatch_server(void)
 {
     static long damaged_health;
+    static int round;
+    const char *mode = getenv("KFX_DM_REPORT_TEST");
+    const TbBool report = mode && !round;
+    if (report && game.play_gameturn == 110 && !strcmp(mode,"leave")) {
+        gui_quit_game(NULL);
+        ++round;
+        return;
+    }
+    if (report && game.play_gameturn >= 110) {
+        /* Exercise the real elimination, last-team, event and report paths. */
+        if (!strcmp(mode,"touch") || !strcmp(mode,"early")) {
+            set_player_as_lost_level(get_player(dm_player(0)));
+            if (!strcmp(mode,"early") && game.play_gameturn < 720) return;
+            for (int i = 1; i < dm_room.roster.count; ++i)
+                if (dm_room.roster.member[i].bot) set_player_as_lost_level(get_player(dm_player(i)));
+        } else {
+            for (int i = 1; i < dm_room.roster.count; ++i)
+                if (dm_room.roster.member[i].team != dm_room.roster.member[0].team)
+                    set_player_as_lost_level(get_player(dm_player(i)));
+        }
+        ++round;
+        return;
+    }
     // AI keepers can spend gold on the very first playable turn. Remote humans
     // take their seats later, when the loading barrier opens.
     if (game.play_gameturn == 0 || game.play_gameturn == 3) {
@@ -994,7 +1017,7 @@ static void rt_deathmatch_server(void)
     rt_check("friendly_fire",world_friendly_fire() == fire && !damage_errors,
         "friendly fire %d, %d damage policy errors",(int)fire,damage_errors);
     rt_check("assist",computer_assistant_allowed() == assist,"allow computer assist %d",(int)assist);
-    rt_done();
+    if (!report) rt_done();
 }
 
 /* Exercise a real Create World draft, including generation fields past the

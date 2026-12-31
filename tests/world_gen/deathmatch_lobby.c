@@ -139,7 +139,7 @@ static void test_map_library(void)
 static struct Client {
     ENetHost *socket;
     ENetPeer *host;
-    int seat, general, team, count, denied, resumed, detail;
+    int seat, general, team, count, denied, resumed, detail, reports;
     uint64_t ticket;
 } clients[DmMaxAI];
 
@@ -167,6 +167,12 @@ static void pump(void)
                     assert(kfx_zlib_uncompress(ground,sizeof(ground),p+1,e.packet->dataLength-1,&len));
                     assert(len == sizeof(ground) && !memcmp(ground,dm_room.board.ground,len));
                     ++c->detail;
+                } else if (*p == Results) {
+                    struct DmReport r;
+                    size_t n = 0;
+                    assert(kfx_zlib_uncompress(&r,sizeof(r),p+1,e.packet->dataLength-1,&n));
+                    assert(n == sizeof(r) && !memcmp(&r,&dm_report,n));
+                    ++c->reports;
                 } else if (*p == Talk) {
                     if (p[1] == 0) ++c->general;
                     else ++c->team;
@@ -329,6 +335,45 @@ int main(void)
         assert(guest->denied == 1 && guest->resumed == attempt);
     }
     assert(link_dm.peer[guest->seat] && dm_ticket_player(original) == dm_player(guest->seat));
+    /* A forfeit can target only the authenticated sender. The early
+     * report is delivered to that seat alone, even in a full lobby. */
+    send_to(guest->host,Forfeit,NULL,0);
+    for (int j = 0; j < 60; ++j) pump();
+    assert(dm_room.surrender == (1u << guest->seat));
+    dm_report.rate = dm_report.interval = 20;
+    dm_report.samples = 2;
+    dm_report.sample[1].turn = 20;
+    dm_report.sample[1].point[guest->seat].gold = 1729;
+    dm_report.eliminated = dm_room.surrender;
+    assert(!dm_game_reserved(original) && dm_ticket_player(original) == PLAYER_NONE);
+    dm_publish_report(dm_report.eliminated);
+    for (int j = 0; j < 100; ++j) pump();
+    assert(!dm_summary.samples);
+    for (int i = 0; i < DmMaxAI; ++i) assert(clients[i].reports == (i == 0));
+    dm_report.finished = 1;
+    dm_report.sample[1].turn = 60;
+    dm_publish_report(0);
+    for (int j = 0; j < 120; ++j) pump();
+    for (int i = 0; i < DmMaxAI; ++i) assert(clients[i].reports == 1+(i == 0));
+    assert(dm_summary.finished && dm_summary.sample[1].turn == 60);
+    struct DmRoster before = dm_room.roster;
+    struct WorldGameRules rules = dm_room.rules;
+    dm_return_to_lobby();
+    assert(!dm_room.active && !dm_can_start() && !dm_game_reserved(original));
+    assert(!memcmp(&rules,&dm_room.rules,sizeof(rules)));
+    for (int i = 0; i < DmMaxRealms; ++i) {
+        before.member[i].ready = before.member[i].progress = 0;
+        assert(!memcmp(&before.member[i],&dm_room.roster.member[i],sizeof(struct DmMember)));
+    }
+    dm_command(DmcReady,0,1);
+    for (int i = 0; i < DmMaxAI; ++i) submit(&clients[i],DmcReady,clients[i].seat,1);
+    for (int j = 0; j < 100; ++j) pump();
+    assert(dm_can_start());
+    dm_launch();
+    for (int j = 0; j < 100; ++j) pump();
+    assert(dm_room.active && dm_room.humans == 0xffff && !dm_report.samples && !dm_summary.samples);
+    assert(!dm_room.surrender && !dm_game_reserved(original) && dm_game_reserved(guest->ticket));
+    dm_room.loading = false;
     for (int i = 0; i < DmMaxAI; ++i) enet_host_destroy(clients[i].socket);
     dm_advertise();
     assert(away == DmMaxRealms && !listed && capacity == DmMaxRealms);
@@ -336,6 +381,6 @@ int main(void)
     dm_leave();
     assert(!lobby_port);
     assert(!remove(path) && !chdir("/tmp") && !rmdir(test_dir));
-    puts("Host preferences, 16 human seats, chat, permissions, Heart claims, readiness and reserved seat recovery passed");
+    puts("Host preferences, 16 human seats, chat, permissions, Heart claims, readiness, reserved seat recovery, reports and rematch passed");
     return 0;
 }

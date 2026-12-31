@@ -44,9 +44,10 @@ struct DmRoom {
     struct WorldGameRules rules;
     struct DmBoard board;
     struct DmArena arena;
-    unsigned humans;
+    unsigned humans, surrender;
+    TbBool leaving;
     int self;
-    TbBool active, host, loading, failed, full, rejoining, detailed;
+    TbBool active, host, loading, failed, full, rejoining, detailed, returning;
     struct DmMapMetadata map_meta;
     uint8_t map_group; /* optional preview metadata, outside the v6 roster */
     int download; /* 0..100 while receiving a missing arena, -1 for a cache hit. */
@@ -60,6 +61,8 @@ void dm_leave(void);
 const char *dm_world_title(const char *title);
 void dm_advertise(void);
 void dm_game_tick(void);
+void dm_return_to_lobby(void);
+TbBool dm_leave_match(void);
 TbBool dm_take_over(void);
 TbBool dm_follow_world(const char *title);
 void dm_poll(void);

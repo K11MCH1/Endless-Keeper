@@ -561,7 +561,7 @@ void activate_trap_slab_change(struct Thing *traptng)
     if (subtile_is_room(stl_x, stl_y))
     {
         // deleting the room also deletes the trap
-        delete_room_slab(subtile_slab(stl_x), subtile_slab(stl_y), true);
+        delete_room_slab_by(subtile_slab(stl_x), subtile_slab(stl_y), true, traptng->owner);
     }
     {
         /* endless: a Lava Trap of level 2 goes off with an explosion, too */

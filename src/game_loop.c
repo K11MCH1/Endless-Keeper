@@ -84,6 +84,8 @@
 #include "world_rules.h"
 #include "front_scenery.h"
 #include "front_main.h"
+#include "thing_creature.h"
+#include "world_game_menu.h"
 #include "world_attract.h"
 #include "world_loading.h"
 #include "world_curtain.h"
@@ -654,7 +656,9 @@ void gameplay_loop_draw()
     // Floats are used a lot in the drawing related functions. But keep in mind integers are typically preferred for logic related functions.
     frametime_start_measurement(Frametime_Draw);
 
-    if (quit_game || exit_keeper) {
+    /* Hold the exact last presented frame for a defeated player. Network
+     * input and the remaining keepers' simulation continue independently. */
+    if (quit_game || exit_keeper || dm_hold_frame()) {
         do_draw = false;
     }
     if ( do_draw ) {
@@ -1114,6 +1118,11 @@ static void keeper_gameplay_loop(void)
 
         frametime_end_measurement(Frametime_FullFrame);
     } // end while
+    if (dm_room.returning) {
+        turn_off_all_menus();
+        free_swipe_graphic();
+        network_dm_finish();
+    }
     // A direct exit can bypass the next level's world_level_end. Join the
     // last writer and publish its outcome while the world and filesystem live.
     world_autosave_finish();
@@ -1329,6 +1338,11 @@ static TbBool wait_at_frontend(void)
             startup_state = FeSt_LAND_VIEW;
         }
         failed_load_campaign[0] = '\0';
+    }
+    if (dm_room.returning) {
+        dm_room.returning = false;
+        front_dm_resume();
+        startup_state = FeSt_SP_CREATE;
     }
     frontend_set_state(startup_state);
 

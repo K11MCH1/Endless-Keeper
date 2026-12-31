@@ -141,6 +141,7 @@
 #include "world_undead.h"
 #include "world_vault.h"
 #include "world_crowns.h"
+#include "dm_report.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -3507,7 +3508,7 @@ unsigned long remove_parent_thing_from_things_in_list(struct StructureList *list
     return n;
 }
 
-struct Thing* cause_creature_death(struct Thing *thing, CrDeathFlags flags)
+static struct Thing* cause_creature_death(struct Thing *thing, CrDeathFlags flags, PlayerNumber killer)
 {
     struct CreatureControl* cctrl = creature_control_get_from_thing(thing);
     anger_set_creature_anger_all_types(thing, 0);
@@ -3541,6 +3542,7 @@ struct Thing* cause_creature_death(struct Thing *thing, CrDeathFlags flags)
 
     if (!flag_is_set(flags,CrDed_NotReallyDying))
     {
+        dm_creature_lost(thing,killer);
         lua_on_creature_death(thing);
     }
 
@@ -3757,7 +3759,7 @@ struct Thing *kill_creature(struct Thing *creatng, struct Thing *killertng, Play
     {
         create_effect_around_thing(creatng, ball_puff_effects[get_player_color_idx(creatng->owner)]);
         set_flag(flags, CrDed_NotReallyDying | CrDed_NoEffects);
-        return cause_creature_death(creatng, flags);
+        return cause_creature_death(creatng, flags, thing_exists(killertng) ? killertng->owner : killer_plyr_idx);
     }
     struct Dungeon *dungeon = (!is_neutral_thing(creatng)) ? get_players_num_dungeon(creatng->owner) : INVALID_DUNGEON;
     if (!dungeon_invalid(dungeon))
@@ -3797,7 +3799,7 @@ struct Thing *kill_creature(struct Thing *creatng, struct Thing *killertng, Play
 
     if (thing_is_invalid(killertng) || (killertng->owner == game.neutral_player_num) || (killer_plyr_idx == game.neutral_player_num) || dungeon_invalid(dungeon))
     {
-        return cause_creature_death(creatng, flags);
+        return cause_creature_death(creatng, flags, thing_exists(killertng) ? killertng->owner : killer_plyr_idx);
     }
     // Now we are sure that killertng and dungeon pointers are correct.
     if (creatng->owner == killertng->owner)
@@ -3832,12 +3834,12 @@ struct Thing *kill_creature(struct Thing *creatng, struct Thing *killertng, Play
     {
         if (!flag_is_set(flags, CrDed_NoEffects))
         {
-            return cause_creature_death(creatng, flags);
+            return cause_creature_death(creatng, flags, thing_exists(killertng) ? killertng->owner : killer_plyr_idx);
         }
     }
     if (flag_is_set(flags, CrDed_NoEffects))
     {
-        return cause_creature_death(creatng, flags);
+        return cause_creature_death(creatng, flags, thing_exists(killertng) ? killertng->owner : killer_plyr_idx);
     }
     world_misdeeds_knocked_out(creatng, killertng); /* endless: the virtue Mercy */
     make_creature_unconscious(creatng);
@@ -5349,6 +5351,7 @@ void change_creature_owner(struct Thing *creatng, PlayerNumber nowner)
     struct CreatureControl* cctrl;
     SYNCDBG(6,"Starting for %s, owner %d to %d",thing_model_name(creatng),(int)creatng->owner,(int)nowner);
     // Remove the creature from old owner
+    if (creatng->owner != nowner) dm_creature_lost(creatng,PLAYER_NONE);
     if (creatng->light_id != 0) {
         light_delete_light(creatng->light_id);
         creatng->light_id = 0;

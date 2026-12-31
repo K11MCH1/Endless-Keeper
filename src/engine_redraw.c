@@ -1256,7 +1256,9 @@ TbBool keeper_screen_redraw(void)
             }
             world_loading_world_shown(); /* (endless: the world's first frame: its loading screen goes) */
             world_curtain_picture_gone();
-            redraw_display();
+            dm_result_prepare();
+            if (dm_report_open()) RendererClearScreen(0);
+            else redraw_display();
             dm_result_draw();
         }
         local_observer_rendering = false;

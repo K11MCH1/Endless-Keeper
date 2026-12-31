@@ -3461,8 +3461,6 @@ static TbBool active_menu_functions_while_paused(void)
 static short get_inputs(void)
 {
     move_camera_this_turn = update_local_camera_time();
-    if (dm_result_inputs())
-        return true;
 
     if ((game.mode_flags & MFlg_IsDemoMode) != 0)
     {
@@ -3665,6 +3663,7 @@ void input(void)
 
     update_mouse();
     update_key_modifiers();
+    if (dm_result_inputs()) return;
     if (world_ping_input()) {
         memset(lbKeyPressed, 0, sizeof(lbKeyPressed));
         return;

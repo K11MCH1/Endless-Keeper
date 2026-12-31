@@ -4,6 +4,7 @@
  */
 #include "pre_inc.h"
 #include "dm_lobby.h"
+#include "dm_report.h"
 #include "kfx_deflate.h"
 #include "world_gen.h"
 #include "world_net.h"
@@ -38,6 +39,7 @@
 #include "post_inc.h"
 
 struct DmRoom dm_room;
+struct DmReport dm_report, dm_summary;
 static struct {
     ENetHost *net;
     ENetPeer *peer[DmMaxRealms];
@@ -58,8 +60,9 @@ static struct {
 } link_dm;
 static struct DmRoster *const roster = &dm_room.roster;
 
-enum { Hello = 1, Board, Snapshot, Claim, Talk, Launch, Progress, Play, Abort, Rules, Fetch, Terrain, Resume, Refused, Backup, Stored, Deputy, Challenge, Reclaim, BoardDetail, MapGroup, MapMetadata };
-#define DM_PROTOCOL 0x444d0006
+enum { Hello = 1, Board, Snapshot, Claim, Talk, Launch, Progress, Play, Abort, Rules, Fetch, Terrain, Resume, Refused, Backup, Stored, Deputy, Challenge, Reclaim, BoardDetail, MapGroup, MapMetadata, History, Results, Returned, Forfeit };
+/* v7 requires reliable postgame results and lobby return on both ends. */
+#define DM_PROTOCOL 0x444d0007
 /* Wire types contain only fixed-width fields. All supported game targets are little endian. */
 struct DmRequest { uint32_t revision; uint8_t cmd, seat, value, pad; };
 struct DmMessage { uint8_t channel; char line[DmChatLen+24]; };
@@ -548,6 +551,10 @@ static void keep_received_map(void)
 
 static void freeze_layout(void)
 {
+    memset(&dm_report,0,sizeof(dm_report));
+    memset(&dm_summary,0,sizeof(dm_summary));
+    dm_room.surrender = 0;
+    dm_room.leaving = false;
     seat_layout(roster,&dm_room.board,&dm_room.arena);
     dm_room.humans = 0;
     for (int i = 0; i < roster->count; ++i)
@@ -590,7 +597,8 @@ int dm_ticket_player(uint64_t ticket)
 {
     if (ticket && dm_room.active && dm_room.host)
         for (int i = 0; i < roster->count; ++i)
-            if (i != dm_room.self && link_dm.tickets[i] == ticket) return dm_player(i);
+            if (i != dm_room.self && link_dm.tickets[i] == ticket &&
+                !dm_report.finished && !(dm_report.eliminated & (1u << i))) return dm_player(i);
     return PLAYER_NONE;
 }
 
@@ -626,6 +634,7 @@ static struct {
     char *raw, *packed;
     size_t len, bytes;
     uint32_t generation;
+    struct DmReport history;
 } checkpoint_job;
 
 static int SDLCALL pack_checkpoint(void *unused)
@@ -652,6 +661,8 @@ void dm_leave(void)
     free(link_dm.checkpoint);
     memset(&link_dm,0,sizeof(link_dm));
     memset(&dm_room,0,sizeof(dm_room));
+    memset(&dm_report,0,sizeof(dm_report));
+    memset(&dm_summary,0,sizeof(dm_summary));
 }
 
 /* The public hub also serves older games. Preserve its title wire format,
@@ -806,7 +817,8 @@ static void on_request(ENetPeer *peer, int type, const uint8_t *p, size_t n)
             for (int i = 0; i < roster->count; ++i) {
                 if (i == dm_room.self || !link_dm.tickets[i] ||
                     netsec_derive(link_dm.tickets[i],link_dm.nonce[connection]) != proof) continue;
-                if (get_player_primary_user(get_player(dm_player(i))) >= 0) break;
+                if (dm_ticket_player(link_dm.tickets[i]) == PLAYER_NONE ||
+                    get_player_primary_user(get_player(dm_player(i))) >= 0) break;
                 if (link_dm.peer[i]) enet_peer_disconnect_now(link_dm.peer[i],0);
                 link_dm.peer[i] = peer;
                 SYNCLOG("Deathmatch: returning player authenticated for slot %d",i);
@@ -835,6 +847,7 @@ static void on_request(ENetPeer *peer, int type, const uint8_t *p, size_t n)
         return;
     }
     if (dm_room.active) {
+        if (type == Forfeit && !n && link_dm.go) dm_room.surrender |= 1u << who;
         if (type == Fetch && !n && !peer->data) {
             peer->data = (void *)roster;
             const uint8_t *bytes = (const uint8_t *)&dm_room.board;
@@ -852,7 +865,12 @@ static void on_request(ENetPeer *peer, int type, const uint8_t *p, size_t n)
         }
         return;
     }
-    if (type == Claim && n == sizeof(struct DmRequest)) {
+    if (type == Returned && !n) {
+        /* The host might have edited the board while this guest was reading. */
+        send_preview(peer);
+        send_to(peer,Rules,&dm_room.rules,sizeof(dm_room.rules));
+        snapshot(who);
+    } else if (type == Claim && n == sizeof(struct DmRequest)) {
         struct DmRequest req;
         memcpy(&req,p,n);
         if (req.seat == who && (req.cmd != DmcReady || req.revision == roster->revision))
@@ -883,6 +901,38 @@ TbBool dm_valid_board(const struct DmBoard *b)
         if (b->ground[i] == WgS_Claimed) return false;
     }
     return true;
+}
+
+/* Histories accompany the exact takeover checkpoint that produced them.
+ * The final report goes to every guest, independently of the last game frame. */
+static void send_history(ENetPeer *peer, int type, const struct DmReport *r)
+{
+    size_t size = kfx_zlib_bound(sizeof(*r));
+    uint8_t *data = malloc(size);
+    if (data && kfx_zlib_compress(data,&size,r,sizeof(*r),1)) {
+        if (peer) send_to(peer,type,data,size);
+        else broadcast(type,data,size);
+    }
+    free(data);
+}
+
+static void receive_history(const uint8_t *p, size_t n, TbBool final)
+{
+    struct DmReport r;
+    size_t size = 0;
+    if (dm_report.finished || n > kfx_zlib_bound(sizeof(r)) ||
+        !kfx_zlib_uncompress(&r,sizeof(r),p,n,&size) || size != sizeof(r) ||
+        r.finished > (unsigned)final || r.samples > DmSamples || r.events > DmEvents ||
+        ((r.samples || final) && (!r.samples || !r.rate || !r.interval))) return;
+    for (unsigned i = 1; i < r.samples; ++i)
+        if (r.sample[i].turn < r.sample[i-1].turn) return;
+    for (unsigned i = 0; i < r.events; ++i)
+        if (r.mark[i].seat >= roster->count || r.mark[i].team > DmMaxRealms ||
+            r.mark[i].kind > DmDisconnect) return;
+    if (final && !r.finished && !(r.eliminated & (1u << dm_room.self))) return;
+    if (final && !dm_summary.samples) dm_summary = r;
+    if (!final || r.finished) dm_report = r;
+    if (final) SYNCLOG("Deathmatch: received match report, %u samples, %u events",r.samples,r.events);
 }
 
 static void on_host(int type, const uint8_t *p, size_t n)
@@ -940,6 +990,8 @@ static void on_host(int type, const uint8_t *p, size_t n)
             keep_received_map();
             SYNCLOG("Deathmatch: downloaded and verified %d arena bytes",link_dm.received);
         }
+    } else if (dm_room.active && (type == Results || (type == History && link_dm.standby == dm_room.self))) {
+        receive_history(p,n,type == Results);
     } else if (type == Backup && dm_room.active) {
         receive_backup(p,n);
     } else if (type == Deputy && n == 1 && p[0] < roster->count) {
@@ -1134,6 +1186,7 @@ static void send_backup(void)
         checkpoint_job.raw = build_resync_game_data(&checkpoint_job.len);
         if (!checkpoint_job.raw) return;
         checkpoint_job.generation = netstate.gameplay_generation;
+        checkpoint_job.history = dm_report;
         SDL_SetAtomicInt(&checkpoint_job.done,0);
         checkpoint_job.thread = SDL_CreateThread(pack_checkpoint,"dm-checkpoint",NULL);
         if (checkpoint_job.thread) return;
@@ -1152,6 +1205,7 @@ static void send_backup(void)
         memcpy(buf,link_dm.tickets,sizeof(link_dm.tickets));
         memcpy(buf+sizeof(link_dm.tickets),msg,packed);
         send_to(link_dm.peer[next],Backup,buf,bytes);
+        send_history(link_dm.peer[next],History,&checkpoint_job.history);
         free(buf);
         link_dm.checkpoint_len = bytes;
         if (link_dm.go) link_dm.checkpoint_at = SDL_GetTicks();
@@ -1160,10 +1214,86 @@ static void send_backup(void)
     free(msg);
 }
 
+TbBool dm_leave_match(void)
+{
+    if (!dm_room.active || dm_room.loading || !link_dm.go) return false;
+    if (dm_summary.samples || dm_room.leaving) return true;
+    dm_room.leaving = true;
+    if (dm_room.host) dm_room.surrender |= 1u << dm_room.self;
+    else send_to(link_dm.peer[0],Forfeit,NULL,0);
+    return true;
+}
+
+void dm_publish_report(unsigned newly)
+{
+    if (!dm_summary.samples && (dm_report.finished || (newly & (1u << dm_room.self))))
+        dm_summary = dm_report;
+    if (!dm_report.finished) {
+        for (int i = 0; i < roster->count; ++i)
+            if ((newly & (1u << i)) && link_dm.peer[i])
+                send_history(link_dm.peer[i],Results,&dm_report);
+    } else if (link_dm.net) {
+        send_history(NULL,Results,&dm_report);
+        enet_host_flush(link_dm.net);
+    }
+}
+
 void dm_game_tick(void)
 {
     dm_poll();
-    if (dm_room.host && link_dm.go && link_dm.net) send_backup();
+    if (!dm_room.host || !link_dm.go || !link_dm.net) return;
+    if (!dm_report.finished) send_backup();
+}
+
+/* Only the gameplay transport shuts down. Keep the independent lobby peers,
+ * rules, board and slots. Never reuse a launch ticket or a loading barrier. */
+void dm_return_to_lobby(void)
+{
+    discard_job();
+    free(link_dm.checkpoint);
+    link_dm.checkpoint = NULL;
+    link_dm.checkpoint_len = link_dm.checkpoint_at = 0;
+    link_dm.standby = -1;
+    link_dm.release = link_dm.port = link_dm.mine = 0;
+    memset(link_dm.tickets,0,sizeof(link_dm.tickets));
+    link_dm.joined = link_dm.go = false;
+    dm_room.active = dm_room.loading = dm_room.rejoining = false;
+    dm_room.humans = 0;
+    dm_room.download = -1;
+    if (dm_room.host && dm_room.self) {
+        /* A promoted host owns seat zero in the next game. Keep each
+         * participant's settings with them, including the chosen Heart. */
+        int i = dm_room.self;
+        struct DmMember tmp = roster->member[0];
+        roster->member[0] = roster->member[i];
+        roster->member[i] = tmp;
+        roster->member[i].slot = roster->member[0].slot;
+        roster->member[0].slot = 0;
+        link_dm.peer[i] = link_dm.peer[0];
+        link_dm.peer[0] = NULL;
+        roster->owner = dm_room.self = 0;
+    }
+    for (int i = 0; i < roster->count; ++i) {
+        if (link_dm.peer[i]) link_dm.peer[i]->data = NULL;
+        struct DmMember *m = &roster->member[i];
+        if (!m->order) m->spot = 0; /* automatically assigned for this round only */
+        m->progress = 0;
+        m->ready = m->bot;
+    }
+    if (dm_room.host) {
+        roster->starting = false;
+        link_dm.batching = true;
+        for (int i = roster->count-1; i > 0; --i)
+            if (!roster->member[i].bot && !link_dm.peer[i]) remove_member(i);
+        link_dm.batching = false;
+        dm_changed(false);
+    } else {
+        /* If the guest finishes first the host will push its reset snapshot
+         * on return. Otherwise explicitly request the latest lobby state. */
+        send_to(link_dm.peer[0],Returned,NULL,0);
+    }
+    if (link_dm.net) enet_host_flush(link_dm.net);
+    SYNCLOG("Deathmatch: returned to lobby, seat %d, %d realms",dm_room.self,roster->count);
 }
 
 /* The match tag survives the frontend round trip. Only follow a newer

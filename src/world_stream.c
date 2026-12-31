@@ -192,6 +192,7 @@
 #include "world_seek.h"
 #include "world_archive.h"
 #include "dm_lobby.h"
+#include "dm_report.h"
 #include "world_undead.h"
 #include "post_inc.h"
 
@@ -5048,13 +5049,16 @@ static void dm_check_hearts(void)
             if (seat >= 0) destroyed |= 1u << seat;
         }
         for (int i = 0; i <= opponents; ++i) {
-            const struct PlayerInfo *p = get_player(dm_player(i));
+            struct PlayerInfo *p = get_player(dm_player(i));
+            if ((dm_room.surrender & (1u << i)) && player_exists(p) && p->victory_state == VicS_Undecided)
+                set_player_as_lost_level(p);
             if (player_exists(p) && p->victory_state == VicS_LostLevel) destroyed |= 1u << i;
             if (!(destroyed & (1u << i))) teams |= 1u << dm_room.roster.member[i].team;
         }
         if (destroyed != previous) dm_record_eliminations(destroyed);
         if (!teams) dm_match_finish(DmO_Draw);
         else if (!(teams & (teams-1))) dm_match_finish((teams & (1u << dm_room.roster.member[0].team)) ? DmO_Won : DmO_Lost);
+        else if (!(dm_room.humans & ~destroyed)) dm_match_finish(DmO_Draw); /* no human left to play */
         return;
     }
     if (player->victory_state == VicS_LostLevel)
@@ -15392,8 +15396,10 @@ void world_process_turn(void)
         update_portals();
         keep_essential_positions();
     }
-    if (dm_is_match(dm_live_profile()))
+    if (dm_is_match(dm_live_profile())) {
         dm_check_hearts();
+        dm_report_turn();
+    }
     if ((game.play_gameturn % 64) == 3)
         coop_keep();
     if ((game.play_gameturn % 64) == 5)

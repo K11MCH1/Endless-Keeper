@@ -92,6 +92,7 @@
 #include "world_hellhound.h"
 #include "gui_topmsg.h"
 #include "dm_lobby.h"
+#include "dm_report.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -316,6 +317,9 @@ void world_menu_test_tick(void)
     }
     if ((steps == NULL) || (*steps == '\0'))
         return;
+    /* A guest's launch comes from the host, not a local button. A scripted
+     * rematch can wait for both sides to finish independently. */
+    if (*steps == '@' && (!dm_report.finished || dm_room.active || dm_room.roster.starting)) return;
     TbClockMSec now = LbTimerClock();
     if (next == 0)
         next = now + 2500;
@@ -344,6 +348,7 @@ void world_menu_test_tick(void)
     SYNCLOG("Endless Mode test: step %c%d", cmd, arg);
     switch (cmd)
     {
+    case '@': break; /* lobby restored */
     case 'E': frontend_set_state(FeSt_ENDLESS_MENU); break;
     case 'M': frontend_set_state(FeSt_MAIN_MENU); break;
     case 'L': frontend_set_state(FeSt_ENDLESS_LOAD); break;

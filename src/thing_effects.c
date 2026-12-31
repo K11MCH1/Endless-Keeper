@@ -1050,7 +1050,7 @@ TbBool destroy_effect_thing(struct Thing *efftng)
         {
             if (subtile_is_room(stl_x, stl_y))
             {
-                delete_room_slab(subtile_slab(stl_x), subtile_slab(stl_y), true);
+                delete_room_slab_by(subtile_slab(stl_x), subtile_slab(stl_y), true, efftng->owner);
             }
             neutralise_enemy_block(efftng->mappos.x.stl.num, efftng->mappos.y.stl.num, efftng->owner);
             if (slb->kind == SlbT_PATH) //Do not turn water into lava

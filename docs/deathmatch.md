@@ -28,7 +28,7 @@ Click a ring on the preview to claim that Dungeon Heart. The number inside the r
 
 Click or tap outside a dropdown to dismiss it. **Cancel** at the bottom of Game Rules discards the draft. **Apply** updates the match and saves the host's choices locally.
 
-The host's next lobby restores the applied rules, map, generated seed, size and biome, AI style, open and empty slots, and the host and AI teams, colours and factions. If a saved custom map is unavailable or no longer fits the roster, the lobby chooses a compatible board. Guests return to open slots. Spawn claims, chat, readiness and reconnect tickets belong to the individual match. Joining another host leaves local preferences alone.
+A new lobby created by the host restores the applied rules, map, generated seed, size and biome, AI style, open and empty slots, and the host and AI teams, colours and factions. If a saved custom map is unavailable or no longer fits the roster, the lobby chooses a compatible board. Guests return to open slots. Spawn claims, chat, readiness and reconnect tickets belong to the individual match. Joining another host leaves local preferences alone.
 
 The first tab, **General**, sets starting gold and imps. Choose 2,000, 4,000, 10,000, 25,000 or 50,000 gold. A saved zero start resets to 4,000. **Friendly Fire** starts off, protecting allies from damage. **Allow Computer Assist** starts on. Turning it off prevents human players from using the assistant and leaves AI opponents in play.
 
@@ -59,6 +59,18 @@ The Creatures tab includes the functional Keeper and Undead recruits, Ghost and 
 Use **General** to address the whole lobby or **Team** to address current teammates. Press Enter to focus chat, then Enter again to send. Page Up and Page Down scroll the selected channel. Use the mouse wheel, swipe or drag the scrollbar to scroll chat history, rules and long dropdowns. Hold the chat input for selection and clipboard actions. The conversation expands above the keyboard.
 
 Choose **Ready** when finished. The button shows how many players are ready. **Unready** withdraws your confirmation. The host can start with at least two opposing teams once every human is ready. All players wait on the loading screen until each human has received their own dungeon. AI loading follows the host. The last surviving team wins.
+
+## Match Report
+
+When the Information message appears, press **Space** or tap **Finish** on Android. Defeat freezes your view immediately and plays the defeat announcement. Leaving through the game menu forfeits your seat and opens the report. A disconnected keeper who is still in play can reconnect.
+
+**Gold**, **Creatures** and **Rooms** show each keeper's balance, army size and number of rooms. Each chart takes five seconds to draw. After three seconds the next tab opens, ending on **Stats**. Choose a tab to take over navigation.
+
+Hover over a name to bring its line to the front and highlight its events, including team results. Click or tap a name to keep it highlighted. Click another name to switch, or click outside the chart to clear. The event list shows the times of victories, defeats and disconnections. Scroll for more events or to compare additional columns in **Stats**.
+
+Attracted creatures come from portals. Conversions include prison and torture outcomes. Temple rewards have their own count. Favorite creature is the most frequently joined army creature. A room counts once regardless of its area. Gold gathered counts mining and excludes starting gold.
+
+**Continue** returns everyone to the same lobby with their teams, colours, factions, manual Heart choices, map and rules intact. Human players ready up again. If you leave play early, your report ends there. The lobby stays read-only until the match ends for the remaining players.
 
 ## Returning to a match
 
@@ -124,6 +136,7 @@ DESCRIPTION_SPA = Cuatro mazmorras se enfrentan a orillas de un lago.
 
 * `front_main.c`, `front_deathmatch.inc`, `front_dm_board.inc`, `front_dm_maps.inc` and `front_dm_options.inc` handle navigation, input, layout and the rules draft.
 * `dm_lobby.c` owns roster revisions, chat delivery, per-player reservations and the loading barrier. The slot is the host's stable row identifier. A seat is an index in the compact roster. Only the frozen roster maps seats to engine player numbers.
+* `dm_report.c` records the host's samples, totals and events. The v7 lobby protocol carries the report and standby history. `world_dm_report.inc` handles the local finish prompt, charts and table.
 * `dm_maps.c`, `world_dm_arena.inc` and `world_gen.c` share the preview terrain and start positions. `world_stream.c` binds Hearts and establishes ownership and alliances.
 * `world_loading.c`, `net_lobby.c`, `net_spectator.c` and `net_state.c` handle the transition into the running world. The server keeps exchanging packets at turn two until all seated clients have applied their first world state.
 * `world_net.c` and `world_menu.c` handle discovery, session type, the away count and reconnects. `net_resync.cpp` and `net_game.c` pack and restore simulation checkpoints. The promoted server rebuilds navigation from terrain.

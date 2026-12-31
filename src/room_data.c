@@ -65,6 +65,7 @@
 #include "world_stream.h"
 #include "world_keepsake.h"
 #include "world_pages.h"
+#include "dm_report.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -3485,6 +3486,7 @@ struct Room *place_room(PlayerNumber owner, RoomKind rkind, MapSubtlCoord stl_x,
     {
         struct Dungeon* dungeon = get_dungeon(owner);
         dungeon->lvstats.rooms_constructed++;
+        if (room->slabs_count == 1 && room_is_counted(rkind)) dm_room_placed(owner);
     }
     panel_map_update(stl_x, stl_y, STL_PER_SLB, STL_PER_SLB);
     return room;
@@ -4043,6 +4045,7 @@ long claim_room(struct Room *room, struct Thing *claimtng)
     add_room_to_players_list(room, claimtng->owner);
     change_room_map_element_ownership(room, claimtng->owner);
     lua_on_room_owner_change(room, oldowner);
+    if (room_is_counted(room->kind)) dm_room_taken(oldowner,room->owner);
     redraw_room_map_elements(room);
     do_room_unprettying(room, claimtng->owner);
     event_create_event(subtile_coord_center(room->central_stl_x), subtile_coord_center(room->central_stl_y),
@@ -4076,6 +4079,7 @@ long claim_enemy_room(struct Room *room, struct Thing *claimtng)
     add_room_to_players_list(room, claimtng->owner);
     change_room_map_element_ownership(room, claimtng->owner);
     lua_on_room_owner_change(room, oldowner);
+    if (room_is_counted(room->kind)) dm_room_taken(oldowner,room->owner);
     redraw_room_map_elements(room);
     do_room_unprettying(room, claimtng->owner);
     event_create_event(subtile_coord_center(room->central_stl_x), subtile_coord_center(room->central_stl_y),
@@ -4110,6 +4114,7 @@ long take_over_room(struct Room* room, PlayerNumber newowner)
         add_room_to_players_list(room, newowner);
         change_room_map_element_ownership(room, newowner);
         lua_on_room_owner_change(room, oldowner);
+        if (room_is_counted(room->kind)) dm_room_taken(oldowner,room->owner);
         redraw_room_map_elements(room);
         do_room_unprettying(room, newowner);
         MapCoord ccor_x = subtile_coord_center(room->central_stl_x);

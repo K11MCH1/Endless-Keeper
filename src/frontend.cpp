@@ -125,6 +125,7 @@
 #include "world_social.h"
 #include "world_rules.h"
 #include "world_game_menu.h"
+#include "dm_lobby.h"
 #include "ui_edit.h"
 #include "world_rules_screen.h"
 #include "world_loading.h"
@@ -1243,6 +1244,7 @@ long frontend_scroll_tab_to_offset(struct GuiButton *gbtn, long scr_pos, long fi
 
 void gui_quit_game(struct GuiButton *gbtn)
 {
+    if (!replay.load_enable && dm_leave_match()) return;
     if (replay.load_enable)
     {
         turn_off_all_menus();

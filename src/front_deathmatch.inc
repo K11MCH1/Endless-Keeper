@@ -93,6 +93,20 @@ static void dm_open_lobby(const char *name, const char *address, int port)
     frontend_set_state(FeSt_SP_CREATE);
 }
 
+void front_dm_resume(void)
+{
+    dm_return_to_lobby();
+    memset(&dm,0,sizeof(dm));
+    dm_setup_defaults(&dm.setup);
+    dm.picker.view = DmvLarge;
+    dm.home = dm.open = 1;
+    fm_create_back = dm_room.host ? FeSt_MP_MENU : FeSt_WORLD_LIST;
+    dm.map_type = dm_room.roster.map_type;
+    if (dm.map_type == DmMapSeed)
+        snprintf(dm.seed,sizeof(dm.seed),"%u",(unsigned)dm_room.roster.seed);
+    SDL_strlcpy(dm.name,dm_room.roster.member[dm_room.self].name,sizeof(dm.name));
+}
+
 void front_dm_join(const char *name, const char *address, int port)
 {
     dm_open_lobby(name,address,port);

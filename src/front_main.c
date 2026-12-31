@@ -1846,6 +1846,22 @@ static void fm_paint(const struct FmPage *p)
     um_host_show(&fm_host, x0, y0);
 }
 
+/* Eliminated players may return before the last team wins. Show their
+ * actual lobby, read-only until the simulation releases all the seats. */
+void front_dm_waiting(void)
+{
+    static struct FmPage p;
+    p.n = p.first_input = 0;
+    p.page = FmP_Create;
+    dm.home = 1;
+    SDL_strlcpy(dm.info,world_text("Match in progress"),sizeof(dm.info));
+    dm_layout(&p);
+    for (int i = 0; i < p.n; ++i)
+        if (p.el[i].id) p.el[i].off = true;
+    fm_paint(&p);
+    dm.home = 0;
+}
+
 /* the title as decoded: premultiplied RGBA */
 static unsigned char *fm_title_px = NULL;
 static int fm_title_w = 0, fm_title_h = 0;

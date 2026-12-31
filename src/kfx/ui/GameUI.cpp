@@ -58,7 +58,7 @@ bool GameUI::IsActiveForCurrentView(const struct PlayerInfo* player) const
 void GameUI::DrawFrame(struct PlayerInfo* player)
 {
     observer_update_cursor();
-    if (dm_result_visible() || !IsActiveForCurrentView(player)) {
+    if (dm_report_open() || !IsActiveForCurrentView(player)) {
         return;
     }
 
@@ -115,7 +115,7 @@ void GameUI::DrawFrame(struct PlayerInfo* player)
         world_level_window_draw_last(); /* endless: Rooms & Spells To Level, the same (its slots are the Pentagram's) */
     if (!pentagram)
         world_inventory_draw(); /* endless: the Keepsakes Inventory (a Treasury's gem; the Library's slots) */
-    world_touch_draw(!window_on_top && !pentagram && !world_inventory_open());
+    if (!dm_result_visible()) world_touch_draw(!window_on_top && !pentagram && !world_inventory_open());
     world_level_book_draw(); /* endless: the spellbook over the Library the Hand is on, under the Hand */
     if (!window_on_top && !pentagram)
         roomspace_draw_highlight_size();

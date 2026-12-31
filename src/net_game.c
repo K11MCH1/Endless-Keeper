@@ -72,6 +72,7 @@
 #include "builtin_server.h"
 #include "world_rules.h"
 #include "dm_lobby.h"
+#include "dm_report.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -739,6 +740,15 @@ static void stop_network_game_and_quit_to_main_menu(void)
     quit_game = 1;
 }
 
+void network_dm_finish(void)
+{
+    if (network_is_active()) stop_network_game_and_quit_to_main_menu();
+    else {
+        world_rules_leave();
+        quit_game = 1;
+    }
+}
+
 static void stop_network_game_and_continue_locally(void)
 {
     struct PlayerInfo *survivor;
@@ -1103,6 +1113,8 @@ TbBool network_thin_client_server_gone(void)
     if (!network_is_active() || network_is_host() || (netstate.users[SERVER_ID].progress != USER_UNUSED))
         return false;
     if (dm_room.active && !dm_room.loading && net_join_rejection == NetJoin_Accepted) {
+        /* A host can be back in the lobby while this guest reads the report. */
+        if (dm_report.finished || dm_match_result() >= DmO_Won) return false;
         if (dm_take_over()) return true;
         world_menu_return_to_list(NULL);
         turn_off_all_menus();
