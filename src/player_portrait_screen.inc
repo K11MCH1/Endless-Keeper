@@ -16,7 +16,7 @@ static struct {
     int hot, drag;
     unsigned revision;
 } pe;
-static struct UmHost pe_menu = {.name="profile_menu",.slot=UmSl_GameMenuTip,.gen=0x65000000};
+static struct UmHost pe_menu = {.name="profile_menu",.slot=UmSl_BossTip,.gen=0x65000000};
 static struct UmHost pe_card = {.name="profile_card",.slot=UmSl_GameMenuTip,.gen=0x66000000};
 static struct UmHost pe_dialog = {.name="portrait_editor",.slot=UmSl_Edit,.gen=0x67000000};
 static unsigned portrait_revision;
@@ -257,6 +257,11 @@ static struct GmR pe_menu_rect(void)
 {
     float side = fminf(ui_safe_right_edge()-ui_safe_left,ui_safe_bottom_edge()-ui_safe_top)*.128f;
     side = floorf(fmaxf(side,40));
+    if (!pp.open && (frontend_menu_state == FeSt_WORLD_LIST || frontend_menu_state == FeSt_SP_WORLDS)) {
+        const float h = ui_safe_bottom_edge()-ui_safe_top;
+        float gutter = (ui_safe_right_edge()-ui_safe_left-h*1.34f)/2;
+        side = floorf(fminf(side,fmaxf(fmaxf(30,h*.076f),gutter*.7f)));
+    }
     int margin = (int)fmaxf(8,side*.22f);
     float x = ui_safe_left+margin, y = ui_safe_top+margin;
     return (struct GmR){x,y,x+side,y+side};
@@ -291,8 +296,14 @@ TbBool profile_menu_input(void)
     struct GmR r = pe_menu_rect();
     if (!left_button_clicked || !pe_menu_hot(&r,GetMouseX(),GetMouseY())) return false;
     left_button_clicked = left_button_released = 0;
+    if (pp.open && online_busy()) return true;
+    if (game_is_busy_doing_gui_string_input()) kill_button_area_input();
     do_sound_menu_click();
+    const TbBool from_stats = pp.open && pp.online;
+    if (from_stats) pp.online = false;
+    if (pp.open) profile_close();
     profile_show(true);
+    pp.from_stats = from_stats;
     return true;
 }
 

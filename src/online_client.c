@@ -35,7 +35,7 @@ static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuv
 static const char names[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 enum { UploadLimit = 68*1024, ReplyLimit = 160*1024 };
 
-static struct {
+struct OnlineRequest {
     int op;
     char key[65], name[20], password[OnlinePasswordSize], code[33], salt[33];
     char body[UploadLimit], reply[ReplyLimit];
@@ -43,7 +43,9 @@ static struct {
     TbBool remember, delivered;
     SDL_AtomicInt done, stop;
     SDL_Thread *thread;
-} request;
+};
+static struct OnlineRequest request, courier;
+static void social_reset(void);
 
 void online_wipe(void *data, size_t length)
 {
@@ -80,6 +82,7 @@ TbBool online_has_session(void)
 
 void online_forget(void)
 {
+    social_reset();
     restored = true;
     online_wipe(device,sizeof(device));
     online_wipe(&online,sizeof(online));
@@ -106,32 +109,34 @@ static uint64_t large_number(const VALUE *object, const char *key)
 
 static size_t receive(void *src, size_t size, size_t count, void *arg)
 {
-    if (!size || count > (sizeof(request.reply)-1-request.bytes)/size) return 0;
+    struct OnlineRequest *job = arg;
+    if (!size || count > (sizeof(job->reply)-1-job->bytes)/size) return 0;
     size_t len = size*count;
-    memcpy(request.reply+request.bytes,src,len);
-    request.bytes += len;
-    request.reply[request.bytes] = 0;
+    memcpy(job->reply+job->bytes,src,len);
+    job->bytes += len;
+    job->reply[job->bytes] = 0;
     return len;
 }
 
 static int cancelled(void *ctx, curl_off_t total, curl_off_t down, curl_off_t up, curl_off_t sent)
 {
-    return SDL_GetAtomicInt(&request.stop);
+    struct OnlineRequest *job = ctx;
+    return SDL_GetAtomicInt(&job->stop);
 }
 
-static TbBool post(const char *path)
+static TbBool transmit(struct OnlineRequest *job, const char *path)
 {
-    if (SDL_GetAtomicInt(&request.stop)) return false;
+    if (SDL_GetAtomicInt(&job->stop)) return false;
     CURL *curl = curl_easy_init();
     if (!curl) return false;
     char url[256], header[96] = "";
     snprintf(url,sizeof(url),"%s/v1/%s",origin(),path);
-    request.bytes = 0;
-    request.reply[0] = 0;
+    job->bytes = 0;
+    job->reply[0] = 0;
     struct curl_slist *headers = curl_slist_append(NULL,"Content-Type: application/json");
     if (!headers) { curl_easy_cleanup(curl); return false; }
-    if (*request.key && strcmp(path,"account")) {
-        snprintf(header,sizeof(header),"Authorization: Bearer %s",request.key);
+    if (*job->key && strcmp(path,"account")) {
+        snprintf(header,sizeof(header),"Authorization: Bearer %s",job->key);
         struct curl_slist *auth = curl_slist_append(headers,header);
         online_wipe(header,sizeof(header));
         if (!auth) {
@@ -143,7 +148,9 @@ static TbBool post(const char *path)
     }
     curl_easy_setopt(curl,CURLOPT_URL,url);
     curl_easy_setopt(curl,CURLOPT_HTTPHEADER,headers);
-    curl_easy_setopt(curl,CURLOPT_POSTFIELDS,request.body);
+    curl_easy_setopt(curl,CURLOPT_POSTFIELDS,job->body);
+    curl_easy_setopt(curl,CURLOPT_WRITEDATA,job);
+    curl_easy_setopt(curl,CURLOPT_XFERINFODATA,job);
     curl_easy_setopt(curl,CURLOPT_WRITEFUNCTION,receive);
     curl_easy_setopt(curl,CURLOPT_XFERINFOFUNCTION,cancelled);
     curl_easy_setopt(curl,CURLOPT_NOPROGRESS,0L);
@@ -163,8 +170,10 @@ static TbBool post(const char *path)
     curl_easy_cleanup(curl);
     for (struct curl_slist *p = headers; p; p = p->next) online_wipe(p->data,strlen(p->data));
     curl_slist_free_all(headers);
-    return result == CURLE_OK && (status == 200 || (status >= 400 && status < 500)) && request.bytes;
+    return result == CURLE_OK && (status == 200 || (status >= 400 && status < 500)) && job->bytes;
 }
+
+static TbBool post(const char *path) { return transmit(&request,path); }
 
 static TbBool digest_password(const char *salt, char proof[65])
 {
@@ -608,6 +617,7 @@ static TbBool apply_reply(const VALUE *msg)
             SDL_strlcpy(online.recovery.code,code,sizeof(online.recovery.code));
             SDL_strlcpy(online.recovery.name,online.me.name,sizeof(online.recovery.name));
         }
+        social_reset();
         SDL_strlcpy(device,key,sizeof(device));
         restored = true;
         online.save_failed = !online_session_file(origin(),request.remember ? device : NULL,request.remember);
@@ -651,8 +661,11 @@ int online_poll(void)
     return op;
 }
 
+#include "online_social.inc"
+
 void online_shutdown(void)
 {
+    social_reset();
     if (online_busy()) {
         SDL_SetAtomicInt(&request.stop,1);
         SDL_WaitThread(request.thread,NULL);

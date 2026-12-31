@@ -1,11 +1,12 @@
 import { Refusal, check, digest, field, integer, nameOf, randomHex, seasonAt, slotOf, ticketOf } from './rules.mjs'
+import { social } from './social.mjs'
 import { Store } from './store.mjs'
 import { profile, edit, friends, board, history, rankFor } from './profiles.mjs'
 import { arenaAction, expire, queueAction } from './arena.mjs'
 import { worldAction, worldSync } from './world.mjs'
 
 const publicRoutes = new Set(['account', 'register', 'login', 'recovery/lookup', 'recovery/reset'])
-const routes = new Set([...publicRoutes, 'recovery/replace', 'revoke', 'unlink', 'profile', 'edit',
+const routes = new Set([...publicRoutes, 'social', 'recovery/replace', 'revoke', 'unlink', 'profile', 'edit',
   'friends', 'friend/add', 'friend/accept', 'friend/remove', 'board', 'history',
   'queue', 'status', 'cancel', 'arena/claim', 'arena/ready', 'arena/start', 'arena/heartbeat',
   'arena/abort', 'arena/result', 'worlds', 'world/join', 'world/leave', 'world/sync', 'world/card'])
@@ -142,7 +143,7 @@ function account({ db, now }, op, data, auth) {
   const name = username(data.name)
   const existing = db.one(`SELECT p.id,c.salt,c.verifier FROM players p
     JOIN credentials c ON p.id=c.player WHERE p.name=?`, name)
-  if (op === 'account') return { recovery: 1, exists: +!!existing, salt: existing?.salt ?? randomHex(16) }
+  if (op === 'account') return { recovery: 1, social: 1, exists: +!!existing, salt: existing?.salt ?? randomHex(16) }
   let id
   if (op === 'register') {
     check(!existing, 'taken', 409)
@@ -193,6 +194,7 @@ function perform(ctx, op, data, auth) {
     case 'unlink':
       db.run('DELETE FROM devices WHERE hash=?', auth.hash)
       return {}
+    case 'social': return social(ctx, player, auth.hash, data)
     case 'profile': return profile(ctx, player, data)
     case 'edit': return edit(ctx, player, data)
     case 'board': return { ...board(ctx, player, data), rank: rankFor(ctx, player, data) }

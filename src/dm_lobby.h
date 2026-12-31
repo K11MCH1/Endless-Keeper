@@ -63,6 +63,7 @@ TbBool dm_host(const char *name, TbBool offline);
 TbBool dm_connect(const char *name, const char *address, int port);
 void dm_leave(void);
 const char *dm_world_title(const char *title);
+TbBool dm_invite_code(char code[11]);
 void dm_advertise(void);
 void dm_game_tick(void);
 void dm_return_to_lobby(void);

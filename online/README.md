@@ -1,6 +1,6 @@
 # Endless Keeper Online
 
-Online is optional. Opening the welcome screen, choosing **Skip** and playing locally require no account or connection. Players can register later from the main menu portrait under **Online**, or from **Multiplayer → Online**.
+Online is optional. Opening the welcome screen, choosing **Skip** and playing locally require no account or connection. Players can register later from the main menu portrait under **Online**, or from **Multiplayer → My Stats**.
 
 This directory contains the account service and the dedicated game supervisor. There are two independent steps to bringing it online.
 
@@ -32,6 +32,14 @@ Use the top-level configuration for this service. The separate configuration in 
 
 A username is public and fixed. Choose a pseudonym. No email address is collected. An offline logout removes the local session. Once connected, **Account → Log out other devices** revokes remaining sessions.
 
+### Social
+
+The existing SQLite Durable Object adds Social tables when it starts. Update the Online Worker before distributing a Social-enabled game. Keep the existing binding and data. An older Worker cannot handle the new authenticated `/v1/social` route.
+
+Signed-in menus report presence. Availability expires after 30 seconds without an update. Friends can exchange messages and invite each other to discoverable Deathmatch lobbies. The service stores invitation preferences, blocks and the most recent 50 messages per friendship. Messages are readable by the service. Removing or blocking a friend deletes the thread and outstanding invitations. Invites use a one-time ID, expire after 120 seconds and identify a lobby by session and generation. The recipient resolves it through local discovery or the configured World List.
+
+Compatible hosts advertise their public Online ID in the build label and optional LAN and ping fields for World List filtering. Treat this as a display hint. The service separately enforces blocks on friend requests, private chat and invitations. Friends see the cropped thumbnail shared from Account, including animation. Private local files stay on the device.
+
 ### Account recovery
 
 Update the Online Worker before distributing the new client. The existing Durable Object adds the `recovery_codes` table on startup. Keep the existing binding and database. Older accounts can obtain a code from **Account → Recovery code** after signing in and confirming the current password.
@@ -53,11 +61,11 @@ Choose a unique slot ID, display name, public DNS name or IPv4 address, UDP port
 ```sh
 python3 host/host.py init /srv/ek-private/arena.json \
   --kind arena --id arena1 --name "Arena One" --game /srv/ek-arena/keeperfx \
-  --host arena.example.org --port 5601 --build ek1-44.1 \
+  --host arena.example.org --port 5601 --build ek1-45 \
   --url https://endless-keeper-online.endless-keeper.workers.dev
 python3 host/host.py init /srv/ek-private/world.json \
   --kind world --id world1 --name "The Depths" --game /srv/ek-world/keeperfx \
-  --host world.example.org --port 5602 --build ek1-44.1 --seed 73041926 \
+  --host world.example.org --port 5602 --build ek1-45 --seed 73041926 \
   --url https://endless-keeper-online.endless-keeper.workers.dev
 ```
 
@@ -122,6 +130,7 @@ For game integration tests, the client accepts `EK_ONLINE_URL=http://127.0.0.1:P
 | --- | --- |
 | `src/index.mjs`, `src/service.mjs` | Worker binding, request limits, authentication, sessions and role checks |
 | `src/store.mjs`, `src/rules.mjs` | SQLite schema, milestones, ratings, seasons, limits and portrait validation |
+| `src/social.mjs` | Presence, friend search, direct messages, blocking and lobby invitations |
 | `src/profiles.mjs` | Public cards, friends, rewards, ranked pages and private histories |
 | `src/arena.mjs` | Matchmaking, leases, assignments, result settlement and ratings |
 | `src/world.mjs` | Dungeon ownership, admission, baselines and verified gains |

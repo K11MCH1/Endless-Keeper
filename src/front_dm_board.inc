@@ -350,7 +350,7 @@ static void dm_front_tick(void)
             }
         }
     }
-    if (profile_visible()) return;
+    if (profile_visible() || social_panel_active()) return;
     dm_process_touch();
     if (!dm.home || dm_room.active || profile_visible()) return;
     if (dm.picker.open && dm.picker.selected >= 0) {
@@ -744,10 +744,11 @@ static void dm_layout(struct FmPage *p)
     }
     /* Fit the grid to the safe area, independently of the menu column scale.
      * Extra width goes to chat and the roster once the square map is height-limited. */
-    const float u = fminf(sw/700,sh/540);
+    const float room = sw-social_panel_reserve();
+    const float u = fminf(room/700,sh/540);
     const float margin = 10, gap = 7, pad = 6, space = 4;
     const float x = box.x0+margin*u, y = box.y0+margin*u;
-    const float width = sw/u-2*margin, height = sh/u-2*margin;
+    const float width = room/u-2*margin, height = sh/u-2*margin;
     const float header = 36, footer = 42, bar = 29;
     const float panel_top = header+gap, panel_end = height-footer-gap;
     const float inner = panel_top+pad, actions = panel_end-pad-bar;
@@ -888,8 +889,7 @@ static void dm_layout(struct FmPage *p)
     ready_button->text2 = dm.title;
     ready_button->off = !dm_map_ready() && !mine->ready;
     ready_button->style = mine->ready || ready_button->off ? UmB_Normal : UmB_Primary;
-    BTN(FmI_DmBack,tx,height-footer,(tw-gap)*.5f,footer,world_text("Back"));
-    BTN(FmI_Profile,tx+(tw+gap)*.5f,height-footer,(tw-gap)*.5f,footer,world_text("Player Profile"));
+    BTN(FmI_DmBack,tx,height-footer,tw,footer,world_text("Back"));
     struct FmEl *start = BTN(FmI_DmStart,mapx,height-footer,mapw,footer,world_text("Start match"));
     start->off = !dm_can_start() || !dm_map_ready();
     if (!start->off) start->style = UmB_Primary;

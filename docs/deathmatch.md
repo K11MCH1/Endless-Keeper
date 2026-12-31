@@ -74,7 +74,7 @@ Attracted creatures come from portals. Conversions include prison and torture ou
 
 ## Player Profile
 
-Click the portrait at the top left of the main menu to open **Player Profile**. The main menu disappears until you close the profile. The background stays visible. You can also open the same profile from the Deathmatch lobby or the Social screen in a world. The left column shows your portrait, name, player ID and profile creation date. The empty medallion reserves space for a future rank.
+Click the top-left portrait on the main menu, Singleplayer, Multiplayer, My Stats or World List to open **Player Profile**. Closing the profile returns you to the previous screen. You can also open the same profile from the Deathmatch lobby or the Social screen in a world. The left column shows your portrait, name, player ID and profile creation date. The empty medallion reserves space for a future rank.
 
 Click the portrait with the pencil to choose from 30 creatures or **Upload image**. The file picker requests your Documents folder and falls back to the game folder. Some devices choose their own starting location. JPG, JPEG, PNG and GIF files are supported. Animated GIFs play in the menu, profile, editor and multiplayer portraits.
 
@@ -99,7 +99,7 @@ The profile belongs to the active save folder. Changing your nickname keeps your
 On the first visit to a new save folder, choose **Register** to create an Online profile or **Skip** to play locally. You can register later by either route.
 
 * Click the portrait at the top left of the main menu, then **Online → Register** on the profile overview.
-* Choose **Multiplayer → Online → Register**.
+* Choose **Multiplayer → My Stats → Register**.
 
 Pick a public username and a password. Names are unique regardless of case. Use 3–19 characters, starting with an English letter or digit. The rest can also include spaces, dots, underscores and hyphens. End with a character other than a space. Use at least eight characters for the password. Type it again in **Confirm password**. If the entries differ, check the first password and retype the confirmation. No email address, real name or other contact details are requested. Keep the password safe.
 
@@ -115,9 +115,19 @@ Choose **Save recovery file** to save your username and code together in a plain
 
 **Online → Play** lists compatible Endless worlds and offers **Ranked** or **Casual** when a dedicated Deathmatch server is available. Online Deathmatch pairs two people. After a connection loss, log in with the same account and use **Play → Rejoin**. The server allows one minute to return after detecting the disconnect. A missed return against a connected opponent counts as a loss. If both are gone at timeout the game is void.
 
-The Online profile has separate **Endless** and **Deathmatch** histories. Click the season to switch to **All time**. Arrows select earlier quarters. The leaderboard shows ranked Deathmatch ratings after five placements, plus boards for highest day, keepers defeated, heroes killed and account XP. The **Global** button filters to you and your friends. Click a name to inspect a public profile. **Friends** lets you search by username, send or answer requests and remove friends. These friendships are separate from alliances within a world.
+The Online profile has separate **Endless** and **Deathmatch** histories. Click the season to switch to **All time**. Arrows select earlier quarters. The leaderboard shows ranked Deathmatch ratings after five placements, plus boards for highest day, keepers defeated, heroes killed and account XP. The **Global** button filters to you and your friends. Click a name to inspect a public profile.
 
 Only games verified by the Online service earn account XP, levels, titles, frames or leaderboard positions. **Rewards** shows the requirements and lets you cycle through unlocked cosmetics. Local statistics, saves and previous games never grant Online progression. Existing World List games and ordinary Deathmatch lobbies continue to work independently. See the [Online service guide](../online/README.md) for the scoring rules and hosting instructions.
+
+## Social panel
+
+Click the people icon on the right edge of the main menu, Singleplayer, Multiplayer, World List or a Deathmatch lobby. Sign in to use Social. A green dot means a player is online in the menus. To share your chosen portrait or animation with friends, select **My Stats → Account → Use my local portrait**.
+
+* In **Social**, click **Add Friend** and enter part of a username or an exact eight-character Online ID. The magnifying glass filters your own list. Online friends are separate from allies in a world.
+* In **Chat**, choose **New Chat**, select a friend and press **Chat**. You can also right-click a friend to message them or view their profile. The service keeps the latest 50 messages per conversation. Unfriending or blocking clears the conversation for both players.
+* In a networked Deathmatch lobby, right-click an available friend and choose **Invite to Lobby**. Turn **Accept Invites** off to stop receiving lobby invitations. An accepted invite opens the matching lobby through World List discovery. Invites expire after two minutes.
+* Click **Accept** or **Refuse** on a notification. After ten seconds the popup disappears. The number on the tab counts pending requests and invitations, which you can still answer in **Social**.
+* Right-click a friend and choose **More → Block**. This removes the friendship and prevents direct messages and invitations. World List hides games advertised with the blocked account's Online ID. Older or anonymous hosts may have no ID. Open **… → Block List** and right-click a player to unblock them. Reconnecting requires a new friend request.
 
 ## Returning to a match
 

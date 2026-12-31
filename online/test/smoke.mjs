@@ -1,8 +1,9 @@
 import { randomHex } from '../src/rules.mjs'
 
 export async function register(post, name) {
-  const { exists, salt, recovery } = await post('account', null, { name })
+  const { exists, salt, recovery, social } = await post('account', null, { name })
   expect(recovery === 1, 'account recovery available')
+  expect(social === 1, 'social service available')
   expect(!exists && salt.length === 32, 'unused name with unique salt')
   const proof = randomHex(32)
   const result = await post('register', null, { name, salt, proof })
@@ -43,6 +44,11 @@ export async function smoke(fetch) {
   await post('friend/add', a.device, { id: b.id })
   expect((await post('friends', b.device)).items[0].relation === 'incoming', 'incoming request')
   await post('friend/accept', b.device, { id: a.id })
+  await post('social', a.device, { action: 'send', id: b.id, text: 'Hello Birch' })
+  const thread = await post('social', b.device, { thread: a.id, query: 'ast' })
+  expect(thread.messages[0].text === 'Hello Birch' && thread.results[0].id === a.id, 'social thread and search')
+  await post('social', b.device, { action: 'block', id: a.id })
+  await post('social', a.device, { action: 'send', id: b.id, text: 'Blocked' }, 404)
   const login = { name: 'aSTer', salt: a.salt, proof: a.proof, remember: 1 }
   expect((await post('account', null, login)).exists === 1, 'case-insensitive name')
   await post('register', null, login, 409)

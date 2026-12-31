@@ -39,7 +39,7 @@ The standalone tests in `tests/world_gen` cover rules, arena generation and a ho
 
 ## Player Profile
 
-Use `KFX_WORLD_MENU=t350,b96,z2,z6,z3,z6,z7,z8,z9,z4,z12` to test navigation. `b96` clicks the portrait in the main menu or opens the profile button in the lobby. Each `zN` checks the actual control under its centre and logs the action and hit ID.
+Use `KFX_WORLD_MENU=t350,b96,z2,z6,z3,z6,z7,z8,z9,z4,z12` to test navigation. `b96` clicks the top-left portrait on the main menu, Singleplayer, Multiplayer, My Stats and World List. Each `zN` checks the actual control under its centre and logs the action and hit ID.
 
 | Steps | Controls |
 | --- | --- |
@@ -62,7 +62,7 @@ With `KFX_WORLD_MENU` set, `KFX_PORTRAIT_TEST` supplies a local image path to th
 
 For the world test, use the two profile switches above and `KFX_WORLD_MENU=t350,s40,y732,c` with an empty save folder. After saving, restart with `t350,C`. The entry count should stay at one and time should increase. Create a second world with the same seed and check for two entries.
 
-For a match, add `@,t400,b96,z3,z6,z20,z12,z12` after starting a scripted round with the normal report test. Verify a single victory for the host and a defeat for the opposing guest. Reopen with another nickname and check the same history. The standalone test in `tests/world_gen/player_profiles.c` also exercises early elimination, host changes, rematches, draws, forfeits and damaged files.
+For a match, add `@,t400,z100,z3,z6,z20,z12,z12` after starting a scripted round with the normal report test. Verify a single victory for the host and a defeat for the opposing guest. Reopen with another nickname and check the same history. The standalone test in `tests/world_gen/player_profiles.c` also exercises early elimination, host changes, rematches, draws, forfeits and damaged files.
 
 ## Online
 
@@ -73,11 +73,12 @@ Use disposable save folders and test accounts. Keep them separate from the insta
 | `EK_ONLINE_URL=http://127.0.0.1:PORT` | Override the compiled origin for an isolated local service. The client accepts only this loopback form and a port in 1–65535. A remembered session is bound to its origin. |
 | `KFX_ONLINE_TEST=TestPlayer` | Enable the welcome during a scripted menu run. With the loopback origin, log safe result summaries and allow `z90` to supply a test name and a disposable random password. Each new process generates its own password. |
 | `KFX_ONLINE_FORFEIT=200` | With both settings above, surrender after turn 200 through the normal gameplay action. The dedicated server decides the result. |
+| `KFX_RULETEST=social` | Check World List filtering of blocked hosts, visible row order and restoration after unblocking. Runs offline. |
 | `KFX_RULETEST=recovery` | Check that grouped and ungrouped codes round-trip, and reject truncated, overlong or invalid codes. This check runs offline. |
 | `KFX_RULETEST=online` | On a loopback client, check the signed-in card, identity, creation date and frame count, the opponent in a two-human arena or the absence of profiles on AI seats in an Endless world. |
 | `EK_ONLINE_HOST_DIR` | Private per-process directory made by the supervisor for a dedicated game. A missing or invalid assignment stops startup when set. The directory contains temporary tickets. |
 
-For a new save, `KFX_WORLD_MENU=t350,z30,b96,z14,z31,z90,z35,z36,t1800,t350,z82,z12,z12` skips the message, registers later from the portrait with Remember login, and closes both windows. Reopen the same folder and confirm the prompt stays closed. Try `s41,b82` from the main menu to open Online through Multiplayer. A fresh process can resume a remembered session but its new `z90` password should fail for an old account. Never supply a real password to a test.
+For a new save, `KFX_WORLD_MENU=t350,z30,b96,z14,z31,z90,z35,z36,t1800,t350,z82,z12,z12` skips the message, registers later from the portrait with Remember login, and closes both windows. Reopen the same folder and confirm the prompt stays closed. Try `s41,b82` from the main menu to open My Stats through Multiplayer. A fresh process can resume a remembered session but its new `z90` password should fail for an old account. Never supply a real password to a test.
 
 | Menu step | Action |
 | --- | --- |
@@ -85,20 +86,25 @@ For a new save, `KFX_WORLD_MENU=t350,z30,b96,z14,z31,z90,z35,z36,t1800,t350,z82,
 | `z30`–`z36` | Skip, register form, login form, username, password, remember, submit |
 | `z37` | Focus Confirm password during registration |
 | `z38`, `z39` | Endless and Deathmatch history |
-| `z40`–`z45` | Profile, Play, Leaderboards, Friends, Rewards, Account |
+| `z40`–`z42`, `z44`, `z45` | Profile, Play, Leaderboards, Rewards, Account |
 | `z46`–`z48` | Switch current season and all time, older season, newer season |
 | `z50`–`z55` | Ranked, casual, refresh, rejoin, cancel, friends filter |
-| `z56`–`z59` | Search, send request, accept, remove or decline |
+| `z57`–`z59` | Send request, accept, remove or decline from a profile |
 | `z60`–`z64` | Deathmatch rating, highest day, keeper defeats, heroes killed, XP |
 | `z65`–`z70` | Frame, title, share portrait, reset portrait, sign out other devices, log out |
 | `z72`–`z77` | Select a visible row. Use `z10` and `z11` for previous and next page. |
 | `z78`, `z79` | Forgot username or password, recovery code field |
 | `z80`, `z81`, `z82` | Account recovery settings, save recovery file, done |
 | `z83`, `z84`, `z85` | Highlight the issued code, press Copy, use the context menu Copy action |
-| `z90` | Fill the loopback test account (including confirmation on Register) or search field |
+| `z90` | Fill the loopback test account (including confirmation on Register) |
 | `z91`, `z92` | Enter an incorrect or correct confirmation for the disposable loopback password |
 | `z93` | Hold the displayed disposable code in memory, or enter it on the lookup screen. Loopback tests only. |
 | `z94`, `z95` | Press Ctrl+C or right-click the displayed recovery code. Scripted clipboard writes require the SDL dummy driver and a loopback test account. |
+| `z200`, `z201` | Toggle the Social panel on a loopback service |
+| `z202`–`z210` | Options, invitation toggle, Social, Chat, Add Friend, filter, back, new chat, start chat |
+| `z212`, `z215`–`z222` | Send, message, view profile, More, block, unblock, unfriend, invite, Block List |
+| `z240`, `z260`, `z280` | First visible row, first positive or negative action. Add the zero-based row offset. |
+| `z320`, `z321` | Enter a sample search or message on loopback |
 
 After registration, use `z83,z94,z95,z85,z84` with the dummy driver. All three copy actions must report `issued code clipboard match 1`. Only the match result is logged.
 

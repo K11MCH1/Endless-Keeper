@@ -827,6 +827,14 @@ static TbBool listen_lobby(void)
     return true;
 }
 
+TbBool dm_invite_code(char code[11])
+{
+    if (!link_dm.net || !roster->count || dm_room.active || dm_room.online ||
+        dm_room.loading || roster->starting) return false;
+    snprintf(code,11,"%08x%02x",(unsigned)roster->session,(unsigned)roster->epoch);
+    return true;
+}
+
 void dm_advertise(void)
 {
     if (!dm_room.host || !link_dm.net) return;

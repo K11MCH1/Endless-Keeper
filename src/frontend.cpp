@@ -3473,7 +3473,13 @@ void frontend_input(void)
         return;
     }
     if (frontend_menu_state == FeSt_MAIN_MENU && !profile_visible()) profile_welcome();
-    if (frontend_menu_state == FeSt_MAIN_MENU && !profile_visible() && profile_menu_input()) {
+    if (social_panel_input()) {
+        time_last_played_demo = LbTimerClock();
+        front_profile_poll();
+        get_screen_capture_inputs();
+        return;
+    }
+    if (profile_menu_visible() && profile_menu_input()) {
         time_last_played_demo = LbTimerClock();
         return;
     }
@@ -3934,10 +3940,11 @@ short frontend_draw(void)
             uf_flush();
             world_game_menu_front_draw(); /* endless (2026-12-08): the Options (world_game_menu.c) */
             world_rules_screen_draw(); /* endless (2026-12-10): Create World's Game Rules (world_rules_screen.c) */
+            if (profile_menu_visible()) profile_menu_draw();
             ui_edit_draw();
-            if (frontend_menu_state == FeSt_MAIN_MENU) profile_menu_draw();
         }
         profile_draw();
+        social_panel_draw();
         ui_blit_palette = NULL;
         break;
     case FeSt_LAND_VIEW:
