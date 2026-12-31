@@ -1275,6 +1275,19 @@ static void wl_draw_title(struct GuiButton *gbtn)
     wm_draw_caption(gbtn, world_text("World List"));
 }
 
+/* Resolve only through discovery, including LAN and the configured World
+ * List. No arbitrary host supplied by a chat partner is ever dialled. */
+static char wl_invited[11];
+static uint64_t wl_invited_until;
+
+void world_list_accept_lobby(const char *code)
+{
+    if (strlen(code) != 10 || strspn(code,"0123456789abcdef") != 10) return;
+    if (frontend_menu_state != FeSt_WORLD_LIST) frontend_set_state(FeSt_WORLD_LIST);
+    SDL_strlcpy(wl_invited,code,sizeof(wl_invited));
+    wl_invited_until = SDL_GetTicks()+12000;
+}
+
 static void wl_title_maintain(struct GuiButton *gbtn)
 {
     if (wl_return_message[0] != '\0')
@@ -1285,6 +1298,20 @@ static void wl_title_maintain(struct GuiButton *gbtn)
     }
     if (!wl_test_offline)
         wnet_menu_poll();
+    if (*wl_invited) {
+        for (int i = 0; i < wnet_menu_server_count(); ++i) {
+            const struct WnetServer *sv = wnet_menu_server(i);
+            if (!sv->offline && dm_world_title(sv->title) && !memcmp(sv->title+3,wl_invited,10)) {
+                wl_invited[0] = 0;
+                wl_join_server(i);
+                return;
+            }
+        }
+        if (SDL_GetTicks() >= wl_invited_until) {
+            wl_invited[0] = 0;
+            create_frontend_error_box(world_text("Lobby unavailable"));
+        }
+    }
     for (int i = 0; i < wnet_menu_server_count(); ++i)
         if (dm_follow_world(wnet_menu_server(i)->title)) { wl_join_server(i); return; }
     /* an invite: "Join <name> to party?" over the list until it is answered (or ends) */
@@ -2284,6 +2311,7 @@ void world_list_menu_setup(void)
 
 void world_list_menu_close(void)
 {
+    wl_invited[0] = 0;
     dm_follow_world(NULL);
     wl_test_offline = false;
     if (menu_id_to_number(GMnu_FEPARTY_INVITE) >= 0)

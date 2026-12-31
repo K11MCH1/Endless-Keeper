@@ -198,6 +198,7 @@
 #include "player_profile.h"
 #include "player_card.h"
 #include "online_client.h"
+#include "world_net.h"
 #include "world_caretaker.h"
 #include "post_inc.h"
 
@@ -1976,6 +1977,16 @@ static void rt_profiles(void)
         card->worlds.count+card->matches.count == db->count && !world_player_card(PLAYER_NONE),
         "shared summary belongs to this player, has a portrait and counts all records");
     if (db) rt_value("entries","%u",db->count);
+    rt_done();
+}
+
+static void rt_social(void)
+{
+    if (netstate_dedicated()) { rt_done(); return; }
+    const int view = wnet_menu_test_blocks();
+    rt_check("hidden",(view & 1) != 0,"all listings from a blocked account disappear");
+    rt_check("visible",(view & 2) != 0,"unrelated and anonymous rows remain addressable in order");
+    rt_check("unblock",(view & 4) != 0,"unblocking restores original rows");
     rt_done();
 }
 
@@ -17465,6 +17476,7 @@ static const struct RtScenario rt_scenarios[] = {
     {"levels", rt_levels_server, NULL, NULL},
     {"names", rt_names_server, rt_names_client, NULL},
     {"profiles", rt_profiles, rt_profiles, NULL},
+    {"social", rt_social, rt_social, NULL},
     {"recovery", rt_recovery, rt_recovery, NULL},
     {"online", NULL, rt_online_client, NULL},
     {"save", rt_save_server, NULL, NULL},

@@ -23,6 +23,27 @@ export class Store {
       );
       CREATE INDEX IF NOT EXISTS devices_by_player ON devices(player);
       CREATE INDEX IF NOT EXISTS session_timeout ON devices(expires);
+      CREATE TABLE IF NOT EXISTS social_options (
+        player TEXT PRIMARY KEY, invites INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS social_live (
+        device TEXT PRIMARY KEY, seen INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS presence_timeout ON social_live(seen);
+      CREATE TABLE IF NOT EXISTS blocks (
+        owner TEXT NOT NULL, target TEXT NOT NULL, PRIMARY KEY(owner,target)
+      );
+      CREATE TABLE IF NOT EXISTS invitations (
+        sender TEXT NOT NULL, recipient TEXT NOT NULL, lobby TEXT NOT NULL,
+        nonce TEXT NOT NULL, expires INTEGER NOT NULL, PRIMARY KEY(sender,recipient)
+      );
+      CREATE INDEX IF NOT EXISTS invitations_to ON invitations(recipient,expires);
+      CREATE INDEX IF NOT EXISTS invitation_timeout ON invitations(expires);
+      CREATE TABLE IF NOT EXISTS messages (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT, a TEXT NOT NULL, b TEXT NOT NULL,
+        sender TEXT NOT NULL, text TEXT NOT NULL, sent INTEGER NOT NULL, unread INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS conversation ON messages(a,b,seq);
       CREATE TABLE IF NOT EXISTS friends (
         a TEXT NOT NULL, b TEXT NOT NULL, sender TEXT NOT NULL, PRIMARY KEY (a,b)
       );

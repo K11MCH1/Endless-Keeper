@@ -3,15 +3,15 @@
  * activity for the welcome dialog, offline career, or ordinary lobby.
  */
 enum LeaguePage {
-    OlWelcome, OlLogin, OlRegister, OlHome, OlPlay, OlBoard, OlFriends, OlRewards,
+    OlWelcome, OlLogin, OlRegister, OlHome, OlPlay, OlBoard, OlRewards,
     OlHistory, OlView, OlQueue, OlAccount, OlLookup, OlReset, OlReplace, OlIssued
 };
 enum LeagueButton {
     ObSkip = 30, ObRegister, ObLogin, ObName, ObPassword, ObRemember, ObSubmit, ObConfirm,
-    ObHome = 40, ObPlay, ObBoard, ObFriends, ObRewards, ObAccount,
+    ObHome = 40, ObPlay, ObBoard, ObRewards = 44, ObAccount,
     ObSeason, ObOlder, ObNewer, ObWorldHistory = 38, ObMatchHistory,
     ObRanked = 50, ObCasual, ObRefresh, ObRejoin, ObCancel, ObFilter,
-    ObFind, ObAdd, ObAccept, ObRemove,
+    ObAdd = 57, ObAccept, ObRemove,
     ObMetric = 60, ObFrame = 65, ObTitle, ObPublish, ObClear, ObRevoke, ObLogout,
     ObRow = 72, ObForgot = 78, ObCode, ObReplace, ObSave, ObDone,
     ObSelectCode, ObCopy, ObMenuCopy
@@ -22,7 +22,7 @@ static struct {
     TbBool selected, copied, copy_menu;
     float copy_x;
     uint64_t poll, started;
-    char username[20], password[OnlinePasswordSize], confirm[OnlinePasswordSize], code[64], search[20], world[33];
+    char username[20], password[OnlinePasswordSize], confirm[OnlinePasswordSize], code[64], world[33];
 } ol;
 static const char *const ol_metrics[] = {"rating","day","keepers","heroes","xp"};
 static const char *const ol_labels[] = {"Deathmatch","Highest day","Keepers defeated","Heroes killed","Player EXP"};
@@ -125,9 +125,6 @@ static void ol_refresh(void)
         online_call(OcBoard,"{\"metric\":\"%s\",\"friends\":%d,\"season\":%d,\"page\":%d}",
             ol_metrics[ol.metric],(int)ol.friends,season,ol.offset);
         break;
-    case OlFriends:
-        online_call(OcFriends,"{\"page\":%d}",ol.offset);
-        break;
     case OlHistory:
         online_call(OcHistory,"{\"kind\":\"%s\",\"season\":%d,\"page\":%d}",
             ol.worlds ? "world" : "arena",season,ol.offset);
@@ -162,10 +159,17 @@ static void ol_begin(TbBool welcome)
     } else ol_form(false);
 }
 
+TbBool profile_menu_visible(void)
+{
+    if (pp.open) return pp.online && !ol_is_form() && ol.page != OlQueue;
+    return frontend_menu_state == FeSt_MAIN_MENU || frontend_menu_state == FeSt_MP_MENU ||
+        frontend_menu_state == FeSt_SP_WORLDS || frontend_menu_state == FeSt_WORLD_LIST;
+}
+
 void profile_online(void)
 {
     if (!netstate_dedicated() && !dm_room.active &&
-        (frontend_menu_state == FeSt_MAIN_MENU || frontend_menu_state == FeSt_MP_MENU)) ol_begin(false);
+        (profile_menu_visible() || pp.front || front_social_lobby())) ol_begin(false);
 }
 
 void profile_welcome(void)
@@ -383,12 +387,9 @@ static void ol_act(int id)
     }
     if (id == PrBack && *online.error && !ol_is_form() && ol.page > OlHome && online.me.id[0]) {
         online.error[0] = 0;
-        if (ol.page == OlFriends) ++pp.serial;
-        else {
-            ol.season = online.me.selected == online.season ? -1 : online.me.selected;
-            ol.offset = 0;
-            ol_page(OlHome);
-        }
+        ol.season = online.me.selected == online.season ? -1 : online.me.selected;
+        ol.offset = 0;
+        ol_page(OlHome);
         return;
     }
     if (id == PrBack || id == ObCancel || id == ObSkip) { ol_back(); return; }
@@ -419,11 +420,11 @@ static void ol_act(int id)
 #endif
         }
         ol_clear_passwords();
-    } else if (id >= ObHome && id <= ObRewards) {
+    } else if ((id >= ObHome && id <= ObBoard) || id == ObRewards) {
         ol.offset = 0;
         ol.joining = false;
         ol.world[0] = 0;
-        ol_page(OlHome+id-ObHome);
+        ol_page(id == ObRewards ? OlRewards : OlHome+id-ObHome);
         ol_refresh();
     } else if (id == ObAccount) {
         ol_page(OlAccount);
@@ -463,10 +464,6 @@ static void ol_act(int id)
         ol.friends = !ol.friends;
         ol.offset = 0;
         ol_refresh();
-    } else if (id == ObFind) {
-        if (strlen(ol.search) >= 3 && strspn(ol.search,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 _.-") == strlen(ol.search))
-            online_call(OcInspect,"{\"name\":\"%s\"}",ol.search);
-        else SDL_strlcpy(online.error,"username",sizeof(online.error));
     } else if (id == ObAdd || id == ObAccept || id == ObRemove) {
         online_call(id == ObAdd ? OcAdd : id == ObAccept ? OcAccept : OcRemove,
             "{\"id\":\"%s\"}",online.viewed.id);
@@ -515,7 +512,6 @@ static void ol_click(int action)
             online_wipe(random,sizeof(random));
         }
         const char *user = getenv("KFX_ONLINE_TEST");
-        if (action == 90 && ol.page == OlFriends) SDL_strlcpy(ol.search,user,sizeof(ol.search));
         if (action == 90 && (ol.page == OlLogin || ol.page == OlRegister || ol.page == OlReset || ol.page == OlReplace)) {
             if (ol.page == OlLogin || ol.page == OlRegister) SDL_strlcpy(ol.username,user,sizeof(ol.username));
             SDL_strlcpy(ol.password,temporary,sizeof(ol.password));
@@ -572,13 +568,13 @@ static int ol_typing(void)
     if (!ol.focus) return 0;
     const TbBool secret = ol.focus != ObName;
     char *field = ol.focus == ObCode ? ol.code : ol.focus == ObConfirm ? ol.confirm :
-        ol.focus == ObPassword ? ol.password : ol.page == OlFriends ? ol.search : ol.username;
+        ol.focus == ObPassword ? ol.password : ol.username;
     const size_t size = ol.focus == ObCode ? sizeof(ol.code) : secret ? OnlinePasswordSize : sizeof(ol.username);
     if (ui_edit_input(field,size,secret ? EditSecret : EditText)) {
         ++pp.serial;
         return 0;
     }
-    if (lbKeyOn[KC_TAB] && ol.page != OlFriends) {
+    if (lbKeyOn[KC_TAB]) {
         clear_key_pressed(KC_TAB);
         if (ol.page == OlReplace || ol.page == OlLookup) return 0;
         const int fields[] = {ObName,ObPassword,ObConfirm};
@@ -596,7 +592,6 @@ static int ol_typing(void)
     if (action || lbInkey != KC_UNASSIGNED) ++pp.serial;
     if (action < 0) ol_focus(0);
     else if (action == 1) {
-        if (ol.page == OlFriends) return ObFind;
         if (ol.focus == ObName) ol_focus(ObPassword);
         else if (ol.focus == ObPassword && ol_confirming()) ol_focus(ObConfirm);
         else return ObSubmit;
@@ -872,10 +867,11 @@ static void ol_navigation(struct UiCanvas *c)
         pp_text(c,370,16,394,43,2,18,CgI_Hot,world_text(ol.page == OlAccount ? "Account" :
             ol.page == OlView ? "Online" : "Matchmaking"));
     }
-    static const char *const tabs[] = {"Profile","Play","Leaderboards","Friends","Rewards"};
-    for (int i = 0; i < 5; ++i) {
+    static const char *const tabs[] = {"Profile","Play","Leaderboards","Rewards"};
+    const int ids[] = {ObHome,ObPlay,ObBoard,ObRewards};
+    for (int i = 0; i < 4; ++i) {
         const int page = ol.page == OlHistory ? OlHome : ol.page;
-        pp_button(c,ObHome+i,31+149*i,66,142,42,world_text(tabs[i]),page == OlHome+i);
+        pp_button(c,ids[i],31+186*i,66,179,42,world_text(tabs[i]),page == OlHome+i);
     }
 }
 
@@ -969,11 +965,6 @@ static void ol_list(struct UiCanvas *c)
     if (ol.page == OlBoard) {
         for (int i = 0; i < 5; ++i)
             pp_button(c,ObMetric+i,31+149*i,120,142,37,world_text(ol_labels[i]),ol.metric == i);
-    } else if (ol.page == OlFriends) {
-        ol_field(c,ObName,31,117,336,"Username",ol.search);
-        pp_button(c,ObFind,377,118,155,42,world_text("Search"),true);
-        snprintf(text,sizeof(text),world_text("Requests (%d)"),online.me.pending);
-        pp_text(c,543,118,215,42,2,17,CgI_Gold,text);
     } else if (ol.page == OlPlay) {
         if (online.phase == OpReady || online.phase == OpPlaying || online.phase == OpLoading) {
             pp_text(c,45,176,707,52,1,23,CgI_Gold,world_text("Match in progress"));
@@ -1005,11 +996,6 @@ static void ol_list(struct UiCanvas *c)
             if (ol.metric == 0) SDL_strlcpy(middle,ol_rank(r->tier),sizeof(middle));
             else snprintf(middle,sizeof(middle),world_text("Level %d"),r->level);
             snprintf(right,sizeof(right),"%llu%s",(unsigned long long)r->score,ol.metric == 0 ? " Elo" : ol.metric == 4 ? " XP" : "");
-        } else if (ol.page == OlFriends) {
-            SDL_strlcpy(left,r->name,sizeof(left));
-            snprintf(middle,sizeof(middle),"#%s",r->id);
-            SDL_strlcpy(right,world_text(r->relation == OrIncoming ? "Friend Request" :
-                r->relation == OrSent ? "Request Sent" : "Friend"),sizeof(right));
         } else if (ol.page == OlPlay) {
             SDL_strlcpy(left,r->name,sizeof(left));
             snprintf(middle,sizeof(middle),"%s  %d",world_text("Free seats"),r->free);
@@ -1098,12 +1084,13 @@ static void ol_draw(void)
     const int w = max(1,ui_safe_right_edge()-ui_safe_left), h = max(1,ui_safe_bottom_edge()-ui_safe_top);
     const int pw = form ? OlFormWidth : PrWidth;
     const int ph = form ? OlFormHeight + (ol_confirming() || ol.page == OlIssued ? OlFieldStep : 0) : PrHeight;
-    const float fit = fminf(w/(pw+18.f),h/(ph+18.f));
+    const int inset = profile_menu_visible() ? (int)(pe_menu_rect().x1-ui_safe_left+6) : 0;
+    const float fit = fminf((w-inset)/(pw+18.f),h/(ph+18.f));
     const float base = fminf(w/(PrWidth+18.f),h/(PrHeight+18.f));
     const float scale = ui_scale_percent > 0 ? ui_scale_percent/100.f : 1;
     pp.u = fminf(fit,fmaxf(.74f,base*.88f*scale));
     const float width = pw*pp.u, height = ph*pp.u;
-    pp.x = floorf(ui_safe_left+(w-width)/2);
+    pp.x = floorf(ui_safe_left+fmaxf(inset,(w-width)/2));
     pp.y = floorf(ui_safe_top+(h-height)/2);
     pp.hot = pp_hit(GetMouseX(),GetMouseY());
     if (window_style == WinStyle_Classic) {
@@ -1121,7 +1108,7 @@ static void ol_draw(void)
         snprintf(key,sizeof(key),"%u %d %d %d %d %u %u %u %u %s",pp.serial,pp.hot,ol.page,ol.focus,
             online_busy(),(unsigned)SDL_utf8strlen(ol.password),(unsigned)SDL_utf8strlen(ol.confirm),
             (unsigned)SDL_utf8strlen(ol.code),(unsigned)(ol.focus ? SDL_GetTicks()/530 : ol.page == OlQueue ? (SDL_GetTicks()-ol.started)/1000 : 0),
-            ol.page == OlFriends ? ol.search : ol.username);
+            ol.username);
         if (um_host_begin(&pp_host,(int)ceilf(width),(int)ceilf(height),key)) {
             struct UmStyle st = {pp.u,um_host_flat()};
             um_window(&pp_host.canvas,&st,0,0,width,height);
@@ -1131,5 +1118,6 @@ static void ol_draw(void)
         um_host_show(&pp_host,pp.x,pp.y);
     }
     if (!form) ol_portrait(ol.page == OlView ? &online.viewed : &online.me);
+    if (profile_menu_visible()) profile_menu_draw();
     ui_edit_draw();
 }

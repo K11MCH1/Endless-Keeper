@@ -62,7 +62,13 @@ void profile_close(void);
 TbBool profile_input(void);
 void profile_draw(void);
 void profile_menu_draw(void);
+TbBool social_panel_input(void);
+void social_panel_draw(void);
+TbBool social_panel_active(void);
+int social_panel_reserve(void);
+void social_panel_test(int action);
 TbBool profile_menu_input(void);
+TbBool profile_menu_visible(void);
 void profile_menu_test(void);
 void profile_test_click(int action);
 

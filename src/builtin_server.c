@@ -292,6 +292,7 @@ static SDL_Environment *server_environment(void)
     char pid[24];
     snprintf(pid, sizeof(pid), "%lu", own_pid());
     SDL_SetEnvironmentVariable(env, "KFX_BUILTIN_PARENT", pid, true);
+    SDL_SetEnvironmentVariable(env, "KFX_WORLD_OWNER", wnet_listed_owner(), true);
     if (!direct_enabled())
         SDL_SetEnvironmentVariable(env, "KFX_BUILTIN_DIRECT", "0", true); /* (the server's own clock, as the game says) */
     const char *extra = getenv("KFX_BUILTIN_SERVER_ENV");

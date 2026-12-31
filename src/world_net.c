@@ -29,6 +29,7 @@
 #include <stdarg.h>
 
 #include "world_net.h"
+#include "online_client.h"
 #include "dm_lobby.h"
 #include "bflib_basics.h"
 #include "bflib_enet.h"
@@ -44,6 +45,22 @@
 extern "C" {
 #endif
 /******************************************************************************/
+/* A public display hint, never a credential or authorization. Older hubs
+ * preserve the build label. Older clients ignore the extended UDP replies. */
+const char *wnet_listed_owner(void)
+{
+    const char *id = getenv("KFX_WORLD_OWNER");
+    if (!id) id = social.id[0] ? social.id : online.me.id;
+    return strlen(id) == 8 && strspn(id,"0123456789ABCDEF") == 8 ? id : "";
+}
+
+static void read_owner(char id[9], const unsigned char *bytes)
+{
+    memcpy(id,bytes,8);
+    id[8] = 0;
+    if (strspn(id,"0123456789ABCDEF") != 8) id[0] = 0;
+}
+
 char world_list_server[WNET_URL_MAX] = WNET_PUBLIC_HUB;
 TbBool world_list_server_from_cmdline = false;
 /* the World List's Server box (settings.toml [network] world_list_server; "" = world_list_server) */
@@ -424,6 +441,7 @@ static struct {
     struct {
         char host[WNET_HOST_MAX];
         int port;
+        char owner[9];
         char name[WNET_TITLE_MAX]; /* "" until it has answered once: "Unknown World" */
         ENetAddress addr;
         char ip[WNET_HOST_MAX];    /* addr as text: an answer must come from it */
@@ -563,13 +581,14 @@ static void fav_row(int k, struct WnetServer *sv)
     snprintf(sv->host, sizeof(sv->host), "%s", FAV.w[k].host);
     sv->port = FAV.w[k].port;
     sv->fav = k + 1;
-    const TbBool online = fav_online(k);
+    SDL_strlcpy(sv->owner,FAV.w[k].owner,sizeof(sv->owner));
+    const TbBool reachable = fav_online(k);
     sv->offline = fav_offline(k);
-    sv->players = online ? FAV.w[k].players : 0;
-    sv->max = online ? FAV.w[k].max : 0;
-    sv->ping_ms = online ? FAV.w[k].ping_ms : -1;
-    sv->absent = online ? FAV.w[k].absent : 0;
-    sv->locked = online && FAV.w[k].locked;
+    sv->players = reachable ? FAV.w[k].players : 0;
+    sv->max = reachable ? FAV.w[k].max : 0;
+    sv->ping_ms = reachable ? FAV.w[k].ping_ms : -1;
+    sv->absent = reachable ? FAV.w[k].absent : 0;
+    sv->locked = reachable && FAV.w[k].locked;
 }
 
 /** The list as the menu shows it: the worlds the player added first, then the worlds on this network, then the
@@ -589,8 +608,12 @@ static void menu_rebuild(void)
     for (int k = 0; (k < WM.lan_count) && (n < WNET_SERVERS_MAX); k++)
     {
         const struct WnetServer *l = &WM.lan[k].sv;
-        if (fav_at(l->host, l->port) >= 0)
+        const int fav = fav_at(l->host,l->port);
+        if (fav >= 0) {
+            if (fav < favs && *l->owner)
+                SDL_strlcpy(WM.servers[fav].owner,l->owner,sizeof(l->owner));
             continue;
+        }
         /* an added world by its internet address that answered with this name and port: joined here */
         TbBool taken = false;
         for (int f = 0; (f < favs) && !taken; f++)
@@ -631,6 +654,7 @@ static void menu_rebuild(void)
             WM.servers[n] = WM.hub[h];
             WM.servers[n].lan_host[0] = '\0';
             WM.servers[n].absent = l->absent;
+            if (*l->owner) SDL_strlcpy(WM.servers[n].owner,l->owner,sizeof(l->owner));
             WM.servers[n].locked = WM.hub[h].locked || l->locked;
             if (strcmp(WM.hub[h].host, l->host) != 0)
                 snprintf(WM.servers[n].lan_host, sizeof(WM.servers[n].lan_host), "%s", l->host);
@@ -650,8 +674,13 @@ static void menu_rebuild(void)
     }
     for (int h = 0; (h < WM.hub_count) && (n < WNET_SERVERS_MAX); h++)
     {
-        if (hub_used[h] || (fav_at(WM.hub[h].host, WM.hub[h].port) >= 0))
+        if (hub_used[h]) continue;
+        const int fav = fav_at(WM.hub[h].host,WM.hub[h].port);
+        if (fav >= 0) {
+            if (fav < favs && *WM.hub[h].owner)
+                SDL_strlcpy(WM.servers[fav].owner,WM.hub[h].owner,sizeof(WM.hub[h].owner));
             continue;
+        }
         WM.servers[n] = WM.hub[h];
         WM.servers[n].lan_host[0] = '\0';
         n++;
@@ -661,7 +690,7 @@ static void menu_rebuild(void)
 
 /** A ping's answer at host:port (ms -1: none came; players, max < 0: as they were), in the list and in the rows it is
  *  made from. */
-static void menu_ping_result(const char *host, int port, int ms, int players, int max, int flags)
+static void menu_ping_result(const char *host, int port, int ms, int players, int max, int flags, const unsigned char *owner)
 {
     struct WnetServer *sets[2] = {WM.servers, WM.hub};
     const int counts[2] = {WM.server_count, WM.hub_count};
@@ -673,6 +702,7 @@ static void menu_ping_result(const char *host, int port, int ms, int players, in
             if ((sv->fav > 0) || (sv->port != port) || (strcmp(sv->host, host) != 0))
                 continue;
             sv->ping_ms = ms;
+            if (owner) read_owner(sv->owner,owner);
             if (players >= 0)
                 sv->players = players; /* fresher than the hub's */
             if (max >= 0)
@@ -695,7 +725,7 @@ static void menu_ping_result(const char *host, int port, int ms, int players, in
 }
 
 /** An added world's answer to its own ask (seq: FAV_SEQ_BIT, its place, the round): its name, players and seats. */
-static void fav_answer(uint32_t seq, const ENetAddress *from, const unsigned char *buf, int flags)
+static void fav_answer(uint32_t seq, const ENetAddress *from, const unsigned char *buf, int flags, const unsigned char *owner)
 {
     const int k = (int)((seq >> 20) & 0x7FF);
     if ((k >= FAV.count) || (FAV.w[k].resolved <= 0) || (from->port != FAV.w[k].addr.port) ||
@@ -703,6 +733,7 @@ static void fav_answer(uint32_t seq, const ENetAddress *from, const unsigned cha
         return; /* (an answer to an ask from before a world was deleted: its place is another's now) */
     char title[WNET_TITLE_MAX];
     snprintf(title, sizeof(title), "%s", (const char *)buf + 16);
+    if (owner) read_owner(FAV.w[k].owner,owner);
     FAV.w[k].players = buf[12];
     FAV.w[k].max = buf[13];
     FAV.w[k].locked = !!(flags & WNET_FLAG_LOCKED);
@@ -826,6 +857,10 @@ static void menu_read_servers(const VALUE *msg)
         memset(sv, 0, sizeof(*sv));
         json_copy(sv->id, sizeof(sv->id), s, "id");
         json_copy(sv->title, sizeof(sv->title), s, "title");
+        char build[40];
+        json_copy(build,sizeof(build),s,"build");
+        const char *mark = strrchr(build,'#');
+        if (mark && strlen(mark+1) == 8) read_owner(sv->owner,(const unsigned char *)(mark+1));
         json_copy(sv->host, sizeof(sv->host), s, "host");
         if (sv->host[0] == '\0')
             snprintf(sv->host, sizeof(sv->host), "%s", WM.hub_host); /* on the hub's own machine */
@@ -990,7 +1025,7 @@ static void menu_pings(void)
         enet_uint32 wait = ENET_SOCKET_WAIT_RECEIVE;
         if ((enet_socket_wait(WM.udp, &wait, 0) < 0) || !(wait & ENET_SOCKET_WAIT_RECEIVE))
             break;
-        unsigned char buf[16 + WNET_TITLE_MAX + 8];
+        unsigned char buf[16 + WNET_TITLE_MAX + 12];
         ENetBuffer b = {.data = buf, .dataLength = sizeof(buf)};
         ENetAddress from;
         const int n = enet_socket_receive(WM.udp, &from, &b, 1);
@@ -1005,9 +1040,10 @@ static void menu_pings(void)
             /* the flags byte after the title's end (none from older servers) */
             const size_t ftl = strnlen((const char *)buf + 16, (size_t)n - 16);
             const int flags = ((size_t)n > 16 + ftl + 1) ? buf[16 + ftl + 1] : 0;
+            const unsigned char *owner = (size_t)n >= 16+ftl+10 ? buf+16+ftl+2 : NULL;
             if ((found_seq & FAV_SEQ_BIT) != 0)
             {
-                fav_answer(found_seq, &from, buf, flags); /* (a world added by hand, asked by itself) */
+                fav_answer(found_seq, &from, buf, flags, owner); /* (a world added by hand, asked by itself) */
                 continue;
             }
             struct WnetServer found;
@@ -1031,6 +1067,7 @@ static void menu_pings(void)
                 if ((colon != NULL) && (strchr(colon + 1, ':') == NULL))
                     *colon = '\0';
             }
+            if (owner) read_owner(found.owner,owner);
             found.players = buf[12];
             found.max = buf[13];
             found.port = buf[14] | (buf[15] << 8);
@@ -1062,9 +1099,10 @@ static void menu_pings(void)
         {
             if (!WM.pinged[i].resolved || (WM.pinged[i].seq != seq) || (WM.pinged[i].sent == 0))
                 continue;
+            if (from.port != WM.pinged[i].addr.port || !enet_address_equal_host(&from,&WM.pinged[i].addr)) continue;
             const int ms = (int)(now_ms() - WM.pinged[i].sent);
             WM.pinged[i].sent = 0;
-            menu_ping_result(WM.pinged[i].host, WM.pinged[i].port, ms, buf[12], buf[13], buf[14]);
+            menu_ping_result(WM.pinged[i].host, WM.pinged[i].port, ms, buf[12], buf[13], buf[14], n >= 24 ? buf+16 : NULL);
         }
     }
     /* requests, every 2 s */
@@ -1140,7 +1178,7 @@ static void menu_pings(void)
         if (!WM.pinged[i].resolved)
             continue;
         if (WM.pinged[i].sent != 0)
-            menu_ping_result(WM.servers[s].host, WM.servers[s].port, -1, -1, -1, -1); /* the last one went unanswered */
+            menu_ping_result(WM.servers[s].host, WM.servers[s].port, -1, -1, -1, -1, NULL); /* the last one went unanswered */
         unsigned char req[12];
         memcpy(req, PING_MAGIC, 8);
         WM.pinged[i].seq = ++WM.ping_seq;
@@ -1302,8 +1340,56 @@ int wnet_menu_state(void)
         return 1;
     return ((SDL_GetAtomicInt(&WM.ws.state) == WsS_Connecting) && (WM.ws.fails == 0)) ? 0 : 2;
 }
-int wnet_menu_server_count(void) { return WM.on ? WM.server_count : 0; }
-const struct WnetServer *wnet_menu_server(int i) { return ((i >= 0) && (i < WM.server_count)) ? &WM.servers[i] : NULL; }
+/* Filter only the view. Background pings, deduplication and favourites
+ * continue using the original indices. Unblocking is immediately reversible. */
+int wnet_menu_server_count(void)
+{
+    if (!WM.on) return 0;
+    int total = WM.server_count;
+    if (social.blocks)
+        for (int i = 0; i < WM.server_count; ++i)
+            if (social_blocked(WM.servers[i].owner)) --total;
+    return total;
+}
+
+const struct WnetServer *wnet_menu_server(int index)
+{
+    if (index < 0 || index >= WM.server_count) return NULL;
+    if (!social.blocks) return &WM.servers[index];
+    for (int i = 0; i < WM.server_count; ++i)
+        if (!social_blocked(WM.servers[i].owner) && !index--) return &WM.servers[i];
+    return NULL;
+}
+
+/* Exercise both World List accessors without running discovery, touching
+ * favourites or relying on the title to identify a host. */
+int wnet_menu_test_blocks(void)
+{
+    if (WM.on || !getenv("KFX_RULETEST")) return 0;
+    struct WnetServer saved[4];
+    memcpy(saved,WM.servers,sizeof(saved));
+    const int count = WM.server_count, blocks = social.blocks;
+    const struct SocialContact prev = social.blocked[0];
+    WM.on = true;
+    WM.server_count = 4;
+    memset(WM.servers,0,sizeof(saved));
+    for (int i = 0; i < 4; ++i)
+        read_owner(WM.servers[i].owner,(const unsigned char *)(i == 1 ? "11111111" : i == 3 ? "invalid!" : "CAFE0001"));
+    SDL_strlcpy(social.blocked[0].id,"CAFE0001",sizeof(social.blocked[0].id));
+    social.blocks = 1;
+    int checks = wnet_menu_server_count() == 2 ? 1 : 0;
+    if (wnet_menu_server(0) == WM.servers+1 && wnet_menu_server(1) == WM.servers+3 &&
+        !*WM.servers[3].owner && !wnet_menu_server(2)) checks |= 2;
+    social.blocks = 0;
+    if (wnet_menu_server_count() == 4 && wnet_menu_server(2) == WM.servers+2) checks |= 4;
+    social.blocked[0] = prev;
+    social.blocks = blocks;
+    memcpy(WM.servers,saved,sizeof(saved));
+    WM.server_count = count;
+    WM.on = false;
+    return checks;
+}
+
 int wnet_menu_name_count(void) { return WM.on ? WM.name_count : 0; }
 const char *wnet_menu_name(int i) { return ((i >= 0) && (i < WM.name_count)) ? WM.names[i] : ""; }
 int wnet_menu_chat_count(void) { return WM.on ? WM.chat_count : 0; }
@@ -1375,8 +1461,8 @@ int wnet_menu_party_follow(uint64_t *key)
     if (!WM.on || (WM.go_id[0] == '\0'))
         return -1;
     int found = -1;
-    for (int i = 0; (i < WM.server_count) && (found < 0); i++)
-        if (strcmp(WM.servers[i].id, WM.go_id) == 0)
+    for (int i = 0; (i < wnet_menu_server_count()) && (found < 0); i++)
+        if (strcmp(wnet_menu_server(i)->id, WM.go_id) == 0)
             found = i;
     if (found < 0)
         menu_note("The world your party entered isn't in this list.");
@@ -1478,8 +1564,12 @@ void wnet_server_tick(int players, int max)
             char esc[WNET_TITLE_MAX * 6 + 1];
             char msg[512];
             net_json_escape(esc, sizeof(esc), WS.title);
+            const char *owner = wnet_listed_owner();
+            char build[32];
+            if (*owner) snprintf(build,sizeof(build),"%.*s#%.8s",(int)min(14,strcspn(VER_STRING," ")),VER_STRING,owner);
+            else SDL_strlcpy(build,VER_STRING,sizeof(build));
             snprintf(msg, sizeof(msg), "{\"t\":\"hello\",\"role\":\"server\",\"title\":\"%s\",\"port\":%d,\"players\":%d,\"max\":%d,\"build\":\"%s\"}",
-                esc, WS.port, players, max, VER_STRING);
+                esc, WS.port, players, max, build);
             c->hello_sent = true;
             WS.reg[i].sent_players = players;
             WS.reg[i].sent_max = max;
@@ -2539,7 +2629,7 @@ int wnet_game_port_intercept(void *enet_host)
         if (!WS.on)
             return 0;
         /* a World List on this network looking for worlds: seq, players, max, port, title */
-        unsigned char reply[16 + WNET_TITLE_MAX + 1];
+        unsigned char reply[16 + WNET_TITLE_MAX + 9];
         memcpy(reply, FOUND_MAGIC, 8);
         memcpy(reply + 8, host->receivedData + 8, 4);
         reply[12] = (unsigned char)((status_players < 0) ? 0 : (status_players > 255) ? 255 : status_players);
@@ -2550,7 +2640,9 @@ int wnet_game_port_intercept(void *enet_host)
         memcpy(reply + 16, WS.title, tl);
         reply[16 + tl] = 0;
         reply[16 + tl + 1] = server_absent | (server_locked ? WNET_FLAG_LOCKED : 0);
-        ENetBuffer b = {.data = reply, .dataLength = 16 + tl + 2};
+        const char *id = wnet_listed_owner();
+        memcpy(reply+16+tl+2,id,strlen(id));
+        ENetBuffer b = {.data = reply, .dataLength = 16 + tl + 2 + strlen(id)};
         enet_socket_send(host->socket, &host->receivedAddress, &b, 1);
         return 1;
     }
@@ -2558,14 +2650,16 @@ int wnet_game_port_intercept(void *enet_host)
         return 0;
     if (!WS.on)
         return 0; /* not an endless world on the World List: as stock, the packet goes to ENet */
-    unsigned char reply[16];
+    unsigned char reply[24];
     memcpy(reply, PONG_MAGIC, 8);
     memcpy(reply + 8, host->receivedData + 8, 4);
     reply[12] = (unsigned char)((status_players < 0) ? 0 : (status_players > 255) ? 255 : status_players);
     reply[13] = (unsigned char)((status_max < 0) ? 0 : (status_max > 255) ? 255 : status_max);
     reply[14] = server_absent | (server_locked ? WNET_FLAG_LOCKED : 0);
     reply[15] = 0;
-    ENetBuffer b = {.data = reply, .dataLength = sizeof(reply)};
+    const char *id = wnet_listed_owner();
+    memcpy(reply+16,id,strlen(id));
+    ENetBuffer b = {.data = reply, .dataLength = 16 + strlen(id)};
     enet_socket_send(host->socket, &host->receivedAddress, &b, 1);
     return 1;
 }

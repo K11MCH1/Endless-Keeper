@@ -35,6 +35,7 @@ extern "C" {
 
 struct WnetServer {
     char id[16];
+    char owner[9]; /* Optional public Online ID for the local block filter. */
     char title[WNET_TITLE_MAX];
     char host[WNET_HOST_MAX];  /* where to connect (the hub's host when the server is on the hub's machine) */
     char lan_host[WNET_HOST_MAX]; /* "" or its address on this network (the hub's row of a world that is found here
@@ -60,6 +61,7 @@ void wnet_server_set_absent(int count);
 void wnet_server_set_locked(TbBool locked);
 
 /** The hub address (WORLD_LIST_SERVER in keeperfx.cfg; -worldlist on the command line). */
+const char *wnet_listed_owner(void);
 extern char world_list_server[WNET_URL_MAX];
 void world_net_set_list_server(const char *url);
 /** -worldlist was given: WORLD_LIST_SERVER in keeperfx.cfg (read after the command line) leaves the address alone. */
@@ -80,6 +82,7 @@ const char *wnet_menu_hub_setting(void);
 /** The hub the World List connects to. */
 const char *wnet_menu_hub(void);
 int wnet_menu_server_count(void);
+int wnet_menu_test_blocks(void);
 const struct WnetServer *wnet_menu_server(int i);
 int wnet_menu_name_count(void);
 const char *wnet_menu_name(int i);

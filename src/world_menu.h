@@ -69,6 +69,7 @@ TbBool world_delete_just_asked(void);
  *  keeper has started again. */
 void world_respawn_prompt_turn(void);
 void world_list_menu_setup(void);
+void world_list_accept_lobby(const char *code);
 void world_list_menu_close(void);
 /** A world being joined from the new menus, while the Online Lobbies screen is up for it (2026-12-07): 0 no (draw it),
  *  1 a world elsewhere (the background and the "Attempting to join" box only), 2 this computer's own (the background

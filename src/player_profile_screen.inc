@@ -8,7 +8,7 @@ enum ProfileAction {
     PrRows = 6, PrSidebar = 208, PrWidth = 800+PrSidebar, PrHeight = 516
 };
 static struct {
-    TbBool open, front, history, remote, online;
+    TbBool open, front, history, remote, online, from_stats;
     char name[64];
     int tab, opponents, format, rules, page, detail, sheet, pages, hot;
     float u, x, y;
@@ -74,7 +74,7 @@ static void ol_input(void);
 void profile_close(void)
 {
     if (!pp.open) return;
-    if (pp.online) ol_close();
+    if (pp.online || pp.from_stats) ol_close();
     pp.open = false;
     pe_finish();
     um_host_forget(&pe_card);
@@ -117,6 +117,15 @@ static void pp_act(int action)
 {
     if (action <= PrNone || action >= PrRow+PrRows) return;
     if (pp.remote && action > PrAchievements && action != PrBack) return;
+    /* My Stats can stay on its current page while the local portrait is
+     * being edited. The two windows share one surface and hit map. */
+    if (pp.from_stats && (action == PrOnline || (action == PrBack && pp.detail < 0))) {
+        pp.from_stats = false;
+        profile_close();
+        memset(&pp,0,sizeof(pp));
+        pp.front = pp.open = pp.online = true;
+        return;
+    }
     if (action == PrOnline && pp.front) { profile_online(); return; }
     if (action == PrPortrait) { pe.open = true; return; }
     if (action >= PrRow) {
@@ -491,8 +500,7 @@ static void pp_paint(struct UiCanvas *c)
         snprintf(value,sizeof(value),"%d / %d",page+1,pp.pages);
         pp_text(c,137,446,126,43,1,17,CgI_Gold,value);
     }
-    if (pp.front && !pp.remote && pp.tab == PrOverview &&
-        (frontend_menu_state == FeSt_MAIN_MENU || frontend_menu_state == FeSt_MP_MENU))
+    if (pp.front && !pp.remote && pp.tab == PrOverview && !front_social_lobby())
         pp_button(c,PrOnline,422,446,151,43,world_text("Online"),false);
     pp_button(c,PrBack,584,446,184,43,world_text(pp.detail < 0 ? "Close" : "Back"),false);
 }

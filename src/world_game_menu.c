@@ -110,6 +110,10 @@
 #include "dm_lobby.h"
 #include "player_profile.h"
 #include "online_client.h"
+#include "bflib_netsession.h"
+#include "gui_frontbtns.h"
+#include "bflib_sound.h"
+#include "config_sounds.h"
 #include "world_loading.h"
 #include "net_secure.h"
 #include "player_card.h"
@@ -4823,6 +4827,7 @@ TbBool world_game_menu_drag_at(long x, long y)
 
 #include "world_dm_report.inc"
 #include "player_profile_screen.inc"
+#include "social_panel.inc"
 
 TbBool world_game_menu_inputs(void)
 {

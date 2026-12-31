@@ -3,7 +3,7 @@ import {
   rewards, seasonOf, tier, level, placementCount
 } from './rules.mjs'
 
-function friendship(db, self, user) {
+export function friendship(db, self, user) {
   if (self === user) return 'self'
   const f = db.one('SELECT sender FROM friends WHERE a=? AND b=?', ...[self, user].sort())
   return !f ? 'none' : !f.sender ? 'friends' : f.sender === self ? 'sent' : 'incoming'
@@ -71,6 +71,10 @@ function list(items) {
   return { items: items.slice(0, pageSize), more: +(items.length > pageSize) }
 }
 
+export function blocked(db, a, b) {
+  return !!db.one('SELECT 1 FROM blocks WHERE (owner=? AND target=?) OR (owner=? AND target=?)', a,b,b,a)
+}
+
 export function friends(ctx, op, player, data) {
   const { db } = ctx
   if (op === 'friends') {
@@ -85,8 +89,12 @@ export function friends(ctx, op, player, data) {
   check(id !== player)
   playerRow(db, id)
   const [a, b] = [player, id].sort()
-  if (op === 'friend/remove') db.run('DELETE FROM friends WHERE a=? AND b=?', a, b)
-  else {
+  check(!blocked(db, player, id), 'missing', 404)
+  if (op === 'friend/remove') {
+    db.run('DELETE FROM friends WHERE a=? AND b=?', a, b)
+    db.run('DELETE FROM invitations WHERE (sender=? AND recipient=?) OR (sender=? AND recipient=?)', a,b,b,a)
+    db.run('DELETE FROM messages WHERE a=? AND b=?', a,b)
+  } else {
     const relation = friendship(db, player, id)
     if (op === 'friend/accept') {
       check(relation === 'incoming', 'missing', 404)
