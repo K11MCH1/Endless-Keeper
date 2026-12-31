@@ -82,6 +82,9 @@ TbBool profile_save_failed(void)
     return blocked || failed;
 }
 
+static TbBool first_visit;
+TbBool profile_first_visit(void) { return first_visit; }
+
 const struct Career *profile_read(void)
 {
     if (career || blocked) return career;
@@ -98,6 +101,7 @@ const struct Career *profile_read(void)
     } else if (errno == ENOENT) {
         career = calloc(1,sizeof(*career));
         if (career) {
+            first_visit = true;
             career->magic = PROFILE_MAGIC;
             career->version = 1;
             career->size = sizeof(*career);

@@ -84,7 +84,7 @@ Images can be up to 16 MiB, 8192 pixels per side and 16,777,216 pixels total. GI
 
 In the Deathmatch lobby, match report and Endless Social list, click a human player's portrait to see their profile. You can view their statistics and achievements for both modes. Only your own profile has an editor, filters and history. AI slots, offline keepers and players without a shared profile have no clickable portrait.
 
-When you play with others on compatible versions, the game shares a circular thumbnail, player ID, profile creation date and summary statistics with other players in the session. Long GIFs use up to 24 frames spread over the whole loop. These statistics come from each player's device and are unverified.
+In ordinary lobbies and worlds on compatible versions, the game shares a circular thumbnail, player ID, profile creation date and summary statistics with other players in the session. Long GIFs use up to 24 frames spread over the whole loop. These statistics come from each player's device and are unverified.
 
 **Overview** compares the two modes. Each mode has its own **Stats** and **History**. Choose a history row to see that dungeon's progress or the match scoreboard. **Achievements** shows four milestones for each mode.
 
@@ -93,6 +93,23 @@ Deathmatch filters apply to both the statistics and the history. PvP means at le
 In Endless, resuming a world updates your existing record. Loading an older save keeps the highest counters already recorded for that dungeon. Creating another world with the same seed starts a fresh record.
 
 The profile belongs to the active save folder. Changing your nickname keeps your history. Back up `player-profile.dat` and `player-portrait.dat` with your saves. The portrait file keeps the crop settings and a local copy of any imported image, including its metadata. The original image, file path, metadata and individual history entries stay on your device. Deleting a world leaves its record in the profile. The game keeps this history on your device. World friendships and alliances still belong to the world where you made them.
+
+## Online accounts
+
+On the first visit to a new save folder, choose **Register** to create an Online profile or **Skip** to play locally. You can register later by either route.
+
+* Click the portrait at the top left of the main menu, then **Online → Register** on the profile overview.
+* Choose **Multiplayer → Online → Register**.
+
+Pick a public username and a password. Names are unique regardless of case. Use 3–19 characters, starting with an English letter or digit. The rest can also include spaces, dots, underscores and hyphens. End with a character other than a space. Use at least eight characters for the password. No email address, real name or other contact details are requested. Keep the password safe. This version has no password recovery.
+
+**Remember login** starts unchecked. Check it on a private device for up to 30 days of access. Otherwise closing the game clears the local login. **Account** lets you log out, sign out other devices or share your cropped portrait. Choosing **Use my local portrait** shares the thumbnail, including animation. **Reset portrait** restores the Online creature portrait. Your original image stays on the device.
+
+**Online → Play** lists compatible Endless worlds and offers **Ranked** or **Casual** when a dedicated Deathmatch server is available. Online Deathmatch pairs two people. After a connection loss, log in with the same account and use **Play → Rejoin**. The server allows one minute to return after detecting the disconnect. A missed return against a connected opponent counts as a loss. If both are gone at timeout the game is void.
+
+The Online profile has separate **Endless** and **Deathmatch** histories. Click the season to switch to **All time**. Arrows select earlier quarters. The leaderboard shows ranked Deathmatch ratings after five placements, plus boards for highest day, keepers defeated, heroes killed and account XP. The **Global** button filters to you and your friends. Click a name to inspect a public profile. **Friends** lets you search by username, send or answer requests and remove friends. These friendships are separate from alliances within a world.
+
+Only games verified by the Online service earn account XP, levels, titles, frames or leaderboard positions. **Rewards** shows the requirements and lets you cycle through unlocked cosmetics. Local statistics, saves and previous games never grant Online progression. Existing World List games and ordinary Deathmatch lobbies continue to work independently. See the [Online service guide](../online/README.md) for the scoring rules and hosting instructions.
 
 ## Returning to a match
 
@@ -165,5 +182,7 @@ DESCRIPTION_SPA = Cuatro mazmorras se enfrentan a orillas de un lago.
 * `player_profile.c` and `player_profile.h` persist versioned local records. `game_loop.c` samples progress and captures final reports. Endless uses a world ID (the optional `WID1` save section in `world_stream.c`) and keeper slot. Deathmatch uses the lobby session, launch revision and seat.
 * `player_profile_screen.inc` in `world_game_menu.c` handles both styles, filters, totals and milestones. `frontend.cpp`, `front_main.c`, `front_dm_board.inc` and `world_social_screen.c` open the same screen.
 * `player_portrait.c` loads the creature art, checks and decodes custom images, samples animation frames and saves the portrait. `player_portrait_screen.inc` draws the main-menu portrait, identity column, gallery and editor.
+* `online_screen.inc` in `world_game_menu.c` presents the welcome, forms and signed-in tabs. `online_client.c` handles the HTTPS calls and validates response data. `online_session.c` stores a remembered login in the save folder.
+* `online_host.c` handles the dedicated game’s local assignment, roster, progress and results. `net_lobby.c` admits assigned people. `net_spectator.c` seats them. `dm_lobby.c` synchronizes the two clients and sends the match report. The [coordinator and supervisor](../online/README.md) live in `online/`.
 * `player_card.c` produces and validates bounded RGB555 thumbnails and totals. `dm_lobby.c` relays cards by slot over the lobby connection. `world_cards.c` handles the optional Endless exchange through `net_state.c` and `net_exchange_common.c`. Cards stay outside the replicated game state. `player_badges.inc` draws and tests the portrait positions used in the lobby, Social and `world_dm_report.inc`.
 * See [Deathmatch test settings](test-settings.md) for the menu and rule checks.

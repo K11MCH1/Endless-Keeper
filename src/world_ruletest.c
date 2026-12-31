@@ -197,6 +197,7 @@
 #include "world_social.h"
 #include "player_profile.h"
 #include "player_card.h"
+#include "online_client.h"
 #include "world_caretaker.h"
 #include "post_inc.h"
 
@@ -1975,6 +1976,35 @@ static void rt_profiles(void)
         card->worlds.count+card->matches.count == db->count && !world_player_card(PLAYER_NONE),
         "shared summary belongs to this player, has a portrait and counts all records");
     if (db) rt_value("entries","%u",db->count);
+    rt_done();
+}
+
+/* Read the public card the Social list or match report will actually open.
+ * Run only on a client signed into a disposable loopback service. */
+static void rt_online_client(void)
+{
+    static uint64_t first;
+    if (!first) first = SDL_GetTicks();
+    if (dm_room.loading || my_player_number >= PLAYERS_COUNT) return;
+    const struct PlayerCard *me = world_player_card(my_player_number);
+    if (!me && SDL_GetTicks()-first < 12000) return;
+    rt_check("signed",online_loopback() && online.joined && online_has_session() && online.me.id[0],
+        "playing through a local Online assignment");
+    rt_check("identity",me && me != player_card_local() && me->id == online.me.card.id &&
+        me->version && me->frames == online.me.card.frames && me->date == online.me.card.date,
+        "the signed-in player's card and portrait are shown");
+    if (dm_room.active) {
+        const struct PlayerCard *other = dm_player_card(1-dm_room.self);
+        rt_check("opponent",dm_room.online && dm_room.roster.count == 2 && dm_room.humans == 3 &&
+            me && other && other->id != me->id && other->id == online.opponent.card.id && !dm_player_card(2),
+            "two authenticated humans and no profile for another seat");
+    } else {
+        int invalid = 0;
+        for (PlayerNumber p = 0; p < PLAYERS_COUNT; ++p)
+            if (world_player_card(p) && !world_player_is_human(p)) ++invalid;
+        rt_check("human",invalid == 0 && !world_player_card(PLAYER_NONE),
+            "no AI or empty seat has a player profile");
+    }
     rt_done();
 }
 
@@ -17404,6 +17434,7 @@ static const struct RtScenario rt_scenarios[] = {
     {"levels", rt_levels_server, NULL, NULL},
     {"names", rt_names_server, rt_names_client, NULL},
     {"profiles", rt_profiles, rt_profiles, NULL},
+    {"online", NULL, rt_online_client, NULL},
     {"save", rt_save_server, NULL, NULL},
     {"lights", rt_lights_server, NULL, NULL},
     {"load", rt_load_server, rt_load_client, NULL},

@@ -44,7 +44,8 @@ struct DmRoom {
     struct WorldGameRules rules;
     struct DmBoard board;
     struct DmArena arena;
-    unsigned humans, surrender;
+    unsigned humans, surrender, timed_out;
+    TbBool online; /* Assigned, two-player game with a dedicated referee. */
     TbBool leaving;
     int self;
     TbBool active, host, loading, failed, full, rejoining, detailed, returning;
@@ -55,6 +56,9 @@ struct DmRoom {
     int lines[2];
 };
 extern struct DmRoom dm_room;
+struct OnlineMatch;
+TbBool dm_online_open(const struct OnlineMatch *match, TbBool dedicated);
+void dm_online_message(int source, const char *data, size_t length);
 TbBool dm_host(const char *name, TbBool offline);
 TbBool dm_connect(const char *name, const char *address, int port);
 void dm_leave(void);

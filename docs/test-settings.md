@@ -63,3 +63,33 @@ With `KFX_WORLD_MENU` set, `KFX_PORTRAIT_TEST` supplies a local image path to th
 For the world test, use the two profile switches above and `KFX_WORLD_MENU=t350,s40,y732,c` with an empty save folder. After saving, restart with `t350,C`. The entry count should stay at one and time should increase. Create a second world with the same seed and check for two entries.
 
 For a match, add `@,t400,b96,z3,z6,z20,z12,z12` after starting a scripted round with the normal report test. Verify a single victory for the host and a defeat for the opposing guest. Reopen with another nickname and check the same history. The standalone test in `tests/world_gen/player_profiles.c` also exercises early elimination, host changes, rematches, draws, forfeits and damaged files.
+
+## Online
+
+Use disposable save folders and test accounts. Keep them separate from the installation you play in. See the [service tests](../online/README.md#local-tests) for the coordinator and dedicated supervisor.
+
+| Setting | Effect |
+| --- | --- |
+| `EK_ONLINE_URL=http://127.0.0.1:PORT` | Override the compiled origin for an isolated local service. The client accepts only this loopback form and a port in 1–65535. A remembered session is bound to its origin. |
+| `KFX_ONLINE_TEST=TestPlayer` | Enable the welcome during a scripted menu run. With the loopback origin, log safe result summaries and allow `z90` to supply a test name and a disposable random password. Each new process generates its own password. |
+| `KFX_ONLINE_FORFEIT=200` | With both settings above, surrender after turn 200 through the normal gameplay action. The dedicated server decides the result. |
+| `KFX_RULETEST=online` | On a loopback client, check the signed-in card, identity, creation date and frame count, the opponent in a two-human arena or the absence of profiles on AI seats in an Endless world. |
+| `EK_ONLINE_HOST_DIR` | Private per-process directory made by the supervisor for a dedicated game. A missing or invalid assignment stops startup when set. The directory contains temporary tickets. |
+
+For a new save, `KFX_WORLD_MENU=t350,z30,b96,z14,z31,z90,z35,z36,t1800,z12,z12` skips the message, registers later from the portrait with Remember login, and closes both windows. Reopen the same folder and confirm the prompt stays closed. Try `s41,b82` from the main menu to open Online through Multiplayer. A fresh process can resume a remembered session but its new `z90` password should fail for an old account. Never supply a real password to a test.
+
+| Menu step | Action |
+| --- | --- |
+| `z12`, `z14` | Back or close, Online from the local overview |
+| `z30`–`z36` | Skip, register form, login form, username, password, remember, submit |
+| `z38`, `z39` | Endless and Deathmatch history |
+| `z40`–`z45` | Profile, Play, Leaderboards, Friends, Rewards, Account |
+| `z46`–`z48` | Switch current season and all time, older season, newer season |
+| `z50`–`z55` | Ranked, casual, refresh, rejoin, cancel, friends filter |
+| `z56`–`z59` | Search, send request, accept, remove or decline |
+| `z60`–`z64` | Deathmatch rating, highest day, keeper defeats, heroes killed, XP |
+| `z65`–`z70` | Frame, title, share portrait, reset portrait, sign out other devices, log out |
+| `z72`–`z77` | Select a visible row. Use `z10` and `z11` for previous and next page. |
+| `z90` | Fill the loopback test account or search field |
+
+For a two-client arena check, give each process its own save folder and test name. Start a trusted arena on the same service, then run `t350,z31,z90,z35,z36,t1800,z41,t1000,z50` on each client. Wait for both loading barriers. A single surrender should produce one loss, one win, one forfeit, ratings of 976 and 1024 and one placement each. Repeat with `z51` on new accounts to check that casual games leave both ratings at 1000 with zero placements. Verify that only the assigned humans have profile cards.

@@ -52,6 +52,9 @@ void profile_add_totals(struct ProfileTotals *t, const struct CareerEntry *e);
 /* Pointers remain valid until the next observation. NULL means unreadable. */
 const struct Career *profile_read(void);
 TbBool profile_save_failed(void);
+TbBool profile_first_visit(void);
+void profile_welcome(void);
+void profile_online(void);
 void profile_observe(TbBool ending);
 void profile_show(TbBool frontend);
 TbBool profile_visible(void);

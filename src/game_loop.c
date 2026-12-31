@@ -18,6 +18,8 @@
 #include "bflib_keybrd.h"
 #include "bflib_sound.h"
 #include "thing_list.h"
+#include "thing_data.h"
+#include "game_lghtshdw.h"
 #include "player_computer.h"
 #include "thing_effects.h"
 #include "thing_navigate.h"
@@ -91,6 +93,8 @@
 #include "world_curtain.h"
 #include "world_faction_pick.h"
 #include "dm_lobby.h"
+#include "online_host.h"
+#include "online_client.h"
 #include "player_profile.h"
 #include "post_inc.h"
 
@@ -869,7 +873,13 @@ static void gameplay_loop_logic()
     if (netstate_is_client()) { /* mp: net */
         /* thin client: inputs go to the server once a turn's time; a turn is played when the server's has come */
         network_update(game.packets, sizeof(struct Packet));
-        if (dm_room.active && !dm_room.loading) dm_game_tick();
+        if (dm_room.active && !dm_room.loading) {
+            dm_game_tick();
+            if (dm_room.online && !dm_room.leaving && online_loopback() && getenv("KFX_ONLINE_TEST") &&
+                getenv("KFX_ONLINE_FORFEIT") &&
+                game.play_gameturn >= (GameTurn)atoi(getenv("KFX_ONLINE_FORFEIT")) && dm_leave_match())
+                SYNCLOG("Online test: surrender requested through gameplay");
+        }
         if (network_thin_client_server_gone())
             return;
         /* The server holds the turn until everyone has the first keyframe.
@@ -1113,6 +1123,7 @@ static void keeper_gameplay_loop(void)
         if (frametime_enabled())
             framerate_measurement_capture(Framerate_FullFrame);
         gameplay_loop_logic();
+        if (online_host_enabled()) online_host_tick();
         profile_observe(false);
         gameplay_loop_draw();
         gameplay_loop_network();
@@ -1337,6 +1348,8 @@ static TbBool wait_at_frontend(void)
     memset(scratch, 0, PALETTE_SIZE);
     RendererPaletteSet(scratch);
     FrontendMenuState startup_state = get_startup_menu_state();
+    /* Return an Online player to the account that made the assignment. */
+    if (online.joined) startup_state = FeSt_MAIN_MENU;
     if (failed_load_campaign[0] != '\0') {
         if (SaveManager_ResumeCampaign(failed_load_campaign)) {
             startup_state = FeSt_LAND_VIEW;
@@ -1345,8 +1358,10 @@ static TbBool wait_at_frontend(void)
     }
     if (dm_room.returning) {
         dm_room.returning = false;
-        front_dm_resume();
-        startup_state = FeSt_SP_CREATE;
+        if (!dm_room.online) {
+            front_dm_resume();
+            startup_state = FeSt_SP_CREATE;
+        }
     }
     frontend_set_state(startup_state);
 
@@ -1662,6 +1677,17 @@ void game_loop(void)
       stop_streamed_samples();
       free_level_strings_data();
       turn_off_all_menus();
+      if (online.joined) {
+          /* An Online client never continues this simulation locally. A final
+           * report may arrive without all of the server's last map blocks and
+           * light slots. Discard those indexes together instead of unlinking
+           * individual objects from a partial view of the world. */
+          for (int i = 1; i < THINGS_COUNT; ++i)
+              game.things_data[i].alloc_flags &= ~TAlF_IsInMapWho;
+          clear_light_system(&game.lish);
+          memset(&game.thing_lists[TngList_StaticLights],0,sizeof(struct StructureList));
+          memset(&game.thing_lists[TngList_DynamLights],0,sizeof(struct StructureList));
+      }
       delete_all_structures();
       clear_mapwho();
       // Reset sounds back to the fxdata baseline so the main menu (and any

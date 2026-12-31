@@ -156,6 +156,8 @@
 #endif
 
 #include "net_state.h"
+#include "online_host.h"
+#include "online_client.h"
 #include "world_attract.h"
 #include "world_stream.h"
 #include "world_deathmatch.h"
@@ -2467,6 +2469,7 @@ int LbBullfrogMain(unsigned short argc, char *argv[])
     }
 
     retval = process_command_line(argc,argv);
+    if (retval > 0 && !online_host_init()) retval = 0;
     if (retval < 1)
     {
         LbErrorLogClose();
@@ -2590,6 +2593,7 @@ int LbBullfrogMain(unsigned short argc, char *argv[])
         SYNCDBG(0,"finished properly");
     }
 
+    online_shutdown();
     steam_api_shutdown();
     LbErrorLogClose();
     return 0;

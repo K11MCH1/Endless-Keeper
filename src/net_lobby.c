@@ -43,6 +43,7 @@
 #include "server_admin.h"
 #include "world_rules.h"
 #include "dm_lobby.h"
+#include "online_host.h"
 #include "post_inc.h"
 /******************************************************************************/
 
@@ -361,6 +362,10 @@ TbError process_login_message(NetUserId source, char *read_pos, const char *end_
         }
     } else if (user->reconnect_token != 0) {
         netsec_server_mark_raw(source, true); /* an endless world started later from a lobby turns it then */
+    }
+    if (online_host_enabled() && (!secure_server || !online_host_login(source,user))) {
+        netstate.sp->drop_user(source,NetJoin_Full);
+        return Lb_OK;
     }
     if (netstate_dedicated() && (source != SERVER_ID)) {
         /* a dedicated server's bans (save/server_bans.txt): the login's token, its name or its address */

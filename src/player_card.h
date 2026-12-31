@@ -21,6 +21,7 @@ struct PlayerCard {
 };
 
 const struct PlayerCard *player_card_local(void);
+TbBool player_card_finish(struct PlayerCard *card, uint64_t created);
 void player_card_changed(void);
 unsigned player_card_revision(void);
 unsigned player_card_stamp(void);

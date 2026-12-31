@@ -3472,6 +3472,7 @@ void frontend_input(void)
         get_screen_capture_inputs();
         return;
     }
+    if (frontend_menu_state == FeSt_MAIN_MENU && !profile_visible()) profile_welcome();
     if (frontend_menu_state == FeSt_MAIN_MENU && !profile_visible() && profile_menu_input()) {
         time_last_played_demo = LbTimerClock();
         return;

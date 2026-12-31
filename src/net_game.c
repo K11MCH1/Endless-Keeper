@@ -72,6 +72,7 @@
 #include "builtin_server.h"
 #include "world_rules.h"
 #include "dm_lobby.h"
+#include "online_host.h"
 #include "dm_report.h"
 #include "post_inc.h"
 
@@ -269,7 +270,7 @@ void apply_user_start_tendencies(NetUserId user)
  * has the live rules. Do not rewrite preferences for the next game. */
 TbBool game_cheats_locked(void)
 {
-    return dm_room.active || dm_match_active();
+    return online_host_enabled() || dm_room.active || dm_match_active();
 }
 
 TbBool user_cheats_allowed(NetUserId user)
@@ -1332,7 +1333,7 @@ TbBool network_open_running_game(void)
         struct PlayerInfo *host = get_my_player();
         snprintf(host->player_name, sizeof(host->player_name), "%s", net_player_name);
     }
-    if (dm_room.active) return true; /* The Deathmatch lobby keeps its World List row. */
+    if (dm_room.active || online_host_enabled()) return true; /* The lobby or coordinator owns discovery. */
     world_list_open();
     {
         /* (the words a built-in server's Online gives, builtin_server.c: the same on a phone, which opens its own) */
@@ -1348,6 +1349,7 @@ TbBool network_open_running_game(void)
 /** The world list: a dedicated server keeps one (the hub) unless -nohub; every open world registers. */
 static void world_list_open(void)
 {
+    if (online_host_enabled()) return;
     if (builtin_server_child())
     {
         /* single player's built-in server: on no list; its game joins it (builtin_server.c) */

@@ -16,7 +16,7 @@ static struct {
 
 TbBool dm_result_visible(void)
 {
-    if (replay.load_enable || dm_room.loading) return false;
+    if (replay.load_enable || dm_room.loading || netstate_dedicated()) return false;
     /* Either the replicated elimination or the reliable report may arrive
      * first. Stop showing the live game as soon as either is known. */
     return dm_match_result() >= DmO_Won || (dm_room.active && (dm_summary.samples ||
@@ -366,8 +366,9 @@ static void dr_notice(void)
 {
     dr.announced = true;
     dr.notice = LbTimerClock();
-    dr.test = getenv("KFX_DM_REPORT_TEST") && getenv("KFX_RULETEST") &&
-        !strcmp(getenv("KFX_RULETEST"),"deathmatch");
+    dr.test = (getenv("KFX_DM_REPORT_TEST") && getenv("KFX_RULETEST") &&
+        !strcmp(getenv("KFX_RULETEST"),"deathmatch")) ||
+        (dm_room.online && online_loopback() && getenv("KFX_ONLINE_TEST"));
     dr.shot = -2;
     world_game_menu_close();
     world_pentagram_screen_close();

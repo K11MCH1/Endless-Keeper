@@ -4,6 +4,7 @@
  */
 #include "pre_inc.h"
 #include "dm_lobby.h"
+#include "online_client.h"
 #include "dm_report.h"
 #include "kfx_deflate.h"
 #include "world_gen.h"
@@ -61,6 +62,8 @@ static struct {
     TbBool cards;
     unsigned sent_card;
     uint64_t card_next;
+    uint64_t away[2], ready_at;
+    int ready_user[2];
 } link_dm;
 static struct DmRoster *const roster = &dm_room.roster;
 
@@ -98,6 +101,11 @@ static uint64_t card_allowed[DmMaxRealms];
 const struct PlayerCard *dm_player_card(int seat)
 {
     if (seat < 0 || seat >= roster->count || roster->member[seat].bot) return NULL;
+    if (dm_room.online) {
+        if (dm_room.host || !online.joined || seat >= 2) return NULL;
+        const struct OnlinePlayer *player = seat == dm_room.self ? &online.me : &online.opponent;
+        return player->card.version ? &player->card : NULL;
+    }
     if (seat == dm_room.self) return player_card_local();
     const int slot = roster->member[seat].slot;
     if (slot < 0 || slot >= DmMaxRealms) return NULL;
@@ -631,6 +639,12 @@ static void freeze_layout(void)
     dm_room.active = dm_room.loading = true;
     link_dm.since = SDL_GetTicks();
     dm_room.download = -1;
+    if (dm_room.online) {
+        /* All three processes generated the assigned board. There is no
+         * public lobby, map download or checkpoint migration. */
+        if (!dm_room.host) world_loading_start(false);
+        return;
+    }
     if (!dm_room.host && matches_preview(&dm_room.board)) {
         /* The preview already supplied the verified map. Older hosts
            and incomplete previews still use the normal loading transfer. */
@@ -643,6 +657,55 @@ static void freeze_layout(void)
     }
     if (!dm_room.host && dm_room.download < 0) keep_received_map();
     world_loading_start(true);
+}
+
+TbBool dm_online_open(const struct OnlineMatch *match, TbBool dedicated)
+{
+    if (!match || !match->session || !match->seed || match->seed > 99999999 ||
+        match->self < 0 || match->self > 1 || !match->name[0][0] || !match->name[1][0] ||
+        (dedicated && (!match->ticket[0] || !match->ticket[1] || match->ticket[0] == match->ticket[1])))
+        return false;
+    dm_leave();
+    dm_room.online = true;
+    dm_room.host = dedicated;
+    dm_room.self = match->self;
+    dm_room.rejoining = match->rejoining;
+    struct DmSetup setup;
+    dm_setup_defaults(&setup);
+    setup.seed = match->seed;
+    setup.opponents = 1;
+    dm_room.rules = setup.rules.world;
+    dm_set_general(&dm_room.rules,DmAllowAssist,false);
+    setup.rules.world = dm_room.rules;
+    roster->session = (uint32_t)(match->session >> 32);
+    roster->revision = (uint32_t)match->session;
+    roster->seed = setup.seed;
+    roster->style = setup.style;
+    roster->starting = true;
+    link_dm.batching = true;
+    for (int i = 0; i < 2; ++i) {
+        add_member(match->name[i],NULL,false,i);
+        roster->member[i].ready = 1;
+        link_dm.tickets[i] = match->ticket[i];
+        link_dm.ready_user[i] = -1;
+    }
+    link_dm.batching = false;
+    link_dm.joined = true;
+    link_dm.standby = -1;
+    dm_room.board.side = DmDefaultSide;
+    wg_dm_generate(&dm_room.board,setup.seed);
+    if (!assign_spots(roster,&dm_room.board)) {
+        dm_leave();
+        return false;
+    }
+    if (dedicated) {
+        struct WorldGameRules rules;
+        dm_match_rules(&setup,&rules);
+        world_game_rules_set_next(&rules);
+    }
+    freeze_layout();
+    SYNCLOG("Online: assigned two human seats (%s)",dedicated ? "referee" : "player");
+    return true;
 }
 
 void dm_launch(void)
@@ -666,7 +729,7 @@ int dm_ticket_player(uint64_t ticket)
 {
     if (ticket && dm_room.active && dm_room.host)
         for (int i = 0; i < roster->count; ++i)
-            if (i != dm_room.self && link_dm.tickets[i] == ticket &&
+            if ((dm_room.online || i != dm_room.self) && link_dm.tickets[i] == ticket &&
                 !dm_report.finished && !(dm_report.eliminated & (1u << i))) return dm_player(i);
     return PLAYER_NONE;
 }
@@ -1010,6 +1073,60 @@ static void receive_history(const uint8_t *p, size_t n, TbBool final)
     if (final) SYNCLOG("Deathmatch: received match report, %u samples, %u events",r.samples,r.events);
 }
 
+/* Online seats use the existing reliable gameplay transport. Clients can
+ * acknowledge their own load or surrender. Only the referee sends results. */
+enum ArenaMessage { ArenaReady = 1, ArenaPlay, ArenaSurrender, ArenaReport };
+
+static void arena_send(int user, enum ArenaMessage type, const void *payload, size_t n)
+{
+    if (!network_is_active() || user < 0 || user >= MAX_NET_USERS || !IsUserActive(user) ||
+        n > NET_MSG_BUFFER_SIZE-2) return;
+    char *ptr = begin_net_message(NETMSG_ARENA);
+    *ptr++ = type;
+    if (n) memcpy(ptr,payload,n);
+    send_message_buffer(user,ptr+n);
+}
+
+static int arena_user(int seat)
+{
+    int u = get_player_primary_user(get_player(dm_player(seat)));
+    return u > SERVER_ID && u < MAX_NET_USERS && user_present(u) &&
+        netstate.users[u].party_key == link_dm.tickets[seat] ? u : -1;
+}
+
+void dm_online_message(int source, const char *data, size_t length)
+{
+    if (!dm_room.online || !dm_room.active || !length) return;
+    if (!dm_room.host) {
+        if (source != SERVER_ID) return;
+        if (data[0] == ArenaPlay && length == 1) link_dm.go = true;
+        if (data[0] == ArenaReport && length > 1)
+            receive_history((const uint8_t *)data+1,length-1,true);
+        return;
+    }
+    if (source <= SERVER_ID || source >= MAX_NET_USERS || length != 1 || dm_report.finished) return;
+    const int seat = dm_seat(get_net_user_player_number(source));
+    if (seat < 0 || seat >= 2 || arena_user(seat) != source) return;
+    if (data[0] == ArenaReady) {
+        link_dm.ready_user[seat] = source;
+        roster->member[seat].progress = 100;
+        if (link_dm.go) arena_send(source,ArenaPlay,NULL,0);
+    } else if (data[0] == ArenaSurrender && link_dm.go) {
+        dm_room.surrender |= 1u << seat;
+    }
+}
+
+static void arena_result(void)
+{
+    size_t size = kfx_zlib_bound(sizeof(dm_report));
+    uint8_t *data = malloc(size);
+    /* The unused 14 columns are zero. Even a long 1v1 fits a single message. */
+    if (data && kfx_zlib_compress(data,&size,&dm_report,sizeof(dm_report),1) && size <= NET_MSG_BUFFER_SIZE-2) {
+        for (int i = 0; i < 2; ++i) arena_send(arena_user(i),ArenaReport,data,size);
+    } else ERRORLOG("Online: could not send the match report");
+    free(data);
+}
+
 static void on_host(int type, const uint8_t *p, size_t n)
 {
     if (type == RequestCard && !n && roster->count) {
@@ -1222,7 +1339,7 @@ void dm_join_game(void)
 
 void dm_load_progress(int pct)
 {
-    if (!dm_room.loading) return;
+    if (!dm_room.loading || (dm_room.online && dm_room.host)) return;
     struct DmMember *me = &roster->member[dm_room.self];
     if (pct <= me->progress) return;
     me->progress = pct;
@@ -1308,12 +1425,17 @@ TbBool dm_leave_match(void)
     if (dm_summary.samples || dm_room.leaving) return true;
     dm_room.leaving = true;
     if (dm_room.host) dm_room.surrender |= 1u << dm_room.self;
+    else if (dm_room.online) arena_send(SERVER_ID,ArenaSurrender,NULL,0);
     else send_to(link_dm.peer[0],Forfeit,NULL,0);
     return true;
 }
 
 void dm_publish_report(unsigned newly)
 {
+    if (dm_room.online) {
+        if (dm_room.host && dm_report.finished) arena_result();
+        return;
+    }
     if (!dm_summary.samples && (dm_report.finished || (newly & (1u << dm_room.self))))
         dm_summary = dm_report;
     if (!dm_report.finished) {
@@ -1328,6 +1450,25 @@ void dm_publish_report(unsigned newly)
 
 void dm_game_tick(void)
 {
+    if (dm_room.online) {
+        if (!dm_room.host || !link_dm.go || dm_report.finished) return;
+        const uint64_t now = SDL_GetTicks();
+        for (int i = 0; i < 2; ++i) {
+            if (arena_user(i) >= 0) link_dm.away[i] = 0;
+            else if (!link_dm.away[i]) link_dm.away[i] = now;
+            else if (now - link_dm.away[i] >= 60000) {
+                /* A simultaneous outage is a no contest, never two losses. */
+                if (arena_user(1-i) < 0) {
+                    dm_room.failed = true;
+                    exit_keeper = true;
+                } else {
+                    dm_room.timed_out |= 1u << i;
+                    dm_room.surrender |= 1u << i;
+                }
+            }
+        }
+        return;
+    }
     dm_poll();
     if (!dm_room.host || !link_dm.go || !link_dm.net) return;
     if (!dm_report.finished) send_backup();
@@ -1409,7 +1550,7 @@ TbBool dm_follow_world(const char *title)
 
 TbBool dm_take_over(void)
 {
-    if (!dm_room.active || !link_dm.go || dm_room.host) return false;
+    if (dm_room.online || !dm_room.active || !link_dm.go || dm_room.host) return false;
     dm_poll();
     if (link_dm.standby != dm_room.self || !link_dm.checkpoint) {
         follow_id = roster->session;
@@ -1441,6 +1582,40 @@ TbBool dm_take_over(void)
 
 /* Allow bootstrap and packet service while holding the simulation at the first complete world.
  * A client reports 100 only after applying its own seated keyframe. */
+static void arena_loading(void)
+{
+    const uint64_t now = SDL_GetTicks();
+    if (now - link_dm.since > 175000) dm_room.failed = true;
+    if (dm_room.host) {
+        if (!link_dm.port) {
+            if (!network_is_active()) {
+                if (!network_open_running_game()) { dm_room.failed = true; return; }
+                network_host_become_observer();
+            }
+            link_dm.port = enet_get_bound_port();
+        }
+        for (int i = 0; i < 2; ++i) {
+            const int user = arena_user(i);
+            if (user < 0 || link_dm.ready_user[i] != user) {
+                link_dm.ready_user[i] = -1;
+                roster->member[i].progress = 0;
+                return;
+            }
+        }
+        link_dm.go = true;
+        for (int i = 0; i < 2; ++i) {
+            int u = arena_user(i);
+            arena_send(u,ArenaPlay,NULL,0);
+            if (player_has_heart(dm_player(i))) set_user_instance(u,PI_HeartZoom,true);
+        }
+    } else if (netstate_client_has_world() && my_player_number == dm_player(dm_room.self) &&
+        (dm_room.rejoining || player_has_heart(my_player_number)) && now >= link_dm.ready_at) {
+        link_dm.ready_at = now+1000;
+        dm_load_progress(100);
+        arena_send(SERVER_ID,ArenaReady,NULL,0);
+    }
+}
+
 TbBool dm_loading_turn(void)
 {
     if (!dm_room.loading) {
@@ -1448,7 +1623,10 @@ TbBool dm_loading_turn(void)
         return false;
     }
     dm_poll();
-    if (dm_room.host) {
+    if (dm_room.online) {
+        if (dm_room.host && game.play_gameturn < 2) return false;
+        arena_loading();
+    } else if (dm_room.host) {
         if (game.play_gameturn < 2) return false;
         if (!link_dm.port && dm_room.humans != 1) {
             if (!network_open_running_game()) dm_room.failed = true;

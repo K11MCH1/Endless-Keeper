@@ -110,7 +110,7 @@ enum FmId {
     FmI_Play = 49, FmI_New = 50, FmI_Delete = 51, FmI_Back = 52,
     FmI_DelYes = 74, FmI_DelNo = 75,
     FmI_Name = 76, FmI_Seed = 77, FmI_Create = 78, FmI_Cancel = 79,
-    FmI_WorldList = 80, FmI_MpBack = 89,
+    FmI_WorldList = 80, FmI_Online = 82, FmI_MpBack = 89,
     FmI_Up = 90, FmI_Down = 91,
     FmI_Discord = 81, FmI_GitHub = 93, FmI_Kofi = 94, /* the icons under Quit Game (2026-12-08) */
     FmI_Rename = 57, FmI_RenName = 58, FmI_RenOk = 59, FmI_RenNo = 60, /* Rename World (2026-12-08) */
@@ -313,6 +313,7 @@ static const char *fm_label(int id)
     case FmI_Create: return world_text("Create World");
     case FmI_Cancel: return world_text("Cancel");
     case FmI_Rules: return world_text("Game Rules");
+    case FmI_Online: return world_text("Online");
     case FmI_WorldList: return world_text("World List");
     case FmI_MpBack: return world_text("Back");
     default:
@@ -726,13 +727,15 @@ static void fm_layout_create(struct FmPage *p, float b)
 static void fm_layout_multi(struct FmPage *p, float b)
 {
     const float head = 34.0f, bh = 30.0f;
-    const float ch = head + 10.0f + bh + 8.0f + bh + 18.0f + bh;
+    const float ch = head + 10.0f + 2*(bh + 8.0f) + bh + 18.0f + bh;
     struct FmBox c;
     const float u = fm_column(&c, b, 280.0f, ch);
     p->u = u * (2.0f / 3.0f);
     float y = c.y0;
     fm_add(p, FmK_Heading, 0, c.x0, y, c.x1, y + head * u, 24.0f * u, fm_label(FmI_Multi));
     y += (head + 10.0f) * u;
+    fm_add(p, FmK_Button, FmI_Online, c.x0, y, c.x1, y + bh * u, 14.0f * u, fm_label(FmI_Online));
+    y += (bh + 8.0f) * u;
     fm_add(p, FmK_Button, FmI_WorldList, c.x0, y, c.x1, y + bh * u, 14.0f * u, fm_label(FmI_WorldList));
     y += (bh + 8.0f) * u;
     fm_add(p, FmK_Button, FmI_Deathmatch, c.x0, y, c.x1, y + bh * u, 14.0f * u, fm_label(FmI_Deathmatch));
@@ -1118,6 +1121,7 @@ static void fm_click(struct GuiButton *gbtn)
         world_customize_open(id == FmI_Type);
         break;
     case FmI_Rules: fm_faction_open = false; world_rules_screen_open(); break;
+    case FmI_Online: profile_online(); break;
     case FmI_WorldList: frontend_set_state(FeSt_WORLD_LIST); break;
     case FmI_MpBack: frontend_set_state(FeSt_MAIN_MENU); break;
     case FmI_Discord:
@@ -2553,6 +2557,7 @@ static struct GuiButtonInit fm_create_buttons[] = {
 };
 
 static struct GuiButtonInit fm_multi_buttons[] = {
+  FM_BTN(fm_click, 0, FmI_Online, fm_place),
   FM_BTN(fm_click, 0, FmI_Deathmatch, fm_place),
   FM_BTN(fm_click, 0, FmI_WorldList, fm_place),
   FM_BTN(fm_click, 0, FmI_MpBack, fm_place),
@@ -2564,6 +2569,11 @@ static struct GuiButtonInit fm_multi_buttons[] = {
 static void fmc_draw_title(struct GuiButton *gbtn)
 {
     frontend_draw_button(gbtn, 1, world_text("Multiplayer"), Lb_TEXT_HALIGN_CENTER);
+}
+
+static void fmc_draw_online(struct GuiButton *gbtn)
+{
+    frontend_draw_button(gbtn, 1, world_text("Online"), Lb_TEXT_HALIGN_CENTER);
 }
 
 static void fmc_draw_worldlist(struct GuiButton *gbtn)
@@ -2583,6 +2593,7 @@ static void fmc_draw_back(struct GuiButton *gbtn)
 
 static struct GuiButtonInit fm_multi_classic_buttons[] = {
   { LbBtnT_NormalBtn, BID_MENU_TITLE, 0, 0, NULL, NULL, NULL, 0, 999, 30, 999, 30, 371, 46, fmc_draw_title, 0, GUIStr_Empty, 0, {10}, 0, NULL },
+  { LbBtnT_NormalBtn, BID_DEFAULT, 0, 0, fm_click, NULL, frontend_over_button, 0, 999, 96, 999, 96, 371, 46, fmc_draw_online, 0, GUIStr_Empty, 0, {FmI_Online}, 0, NULL },
   { LbBtnT_NormalBtn, BID_DEFAULT, 0, 0, frontend_change_state, NULL, frontend_over_button, FeSt_WORLD_LIST, 999, 160, 999, 160, 371, 46, fmc_draw_worldlist, 0, GUIStr_Empty, 0, {4}, 0, NULL },
   { LbBtnT_NormalBtn, BID_DEFAULT, 0, 0, fm_click, NULL, frontend_over_button, 0, 999, 224, 999, 224, 371, 46, fmc_draw_deathmatch, 0, GUIStr_Empty, 0, {FmI_Deathmatch}, 0, NULL },
   { LbBtnT_NormalBtn, BID_DEFAULT, 0, 0, frontend_change_state, NULL, frontend_over_button, FeSt_MAIN_MENU, 999, 404, 999, 404, 371, 46, fmc_draw_back, 0, GUIStr_Empty, 0, {6}, 0, NULL },

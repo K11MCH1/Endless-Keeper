@@ -1,0 +1,10 @@
+{
+  "name": "endless-keeper-online",
+  "main": "src/index.mjs",
+  "compatibility_date": "2026-06-01",
+  "durable_objects": {
+    "bindings": [{ "name": "LEAGUE", "class_name": "League" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["League"] }],
+  "preview_urls": false
+}

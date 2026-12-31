@@ -192,6 +192,7 @@
 #include "world_seek.h"
 #include "world_archive.h"
 #include "dm_lobby.h"
+#include "online_host.h"
 #include "dm_report.h"
 #include "world_undead.h"
 #include "post_inc.h"
@@ -7959,6 +7960,11 @@ void world_level_start(void)
     if (!W.pending)
         return;
     W.pending = false;
+    if (online_host_enabled() && !online_host_start()) {
+        ERRORLOG("Online: could not initialise arena");
+        exit_keeper = true;
+        return;
+    }
     netstate_level_start();
     if (dm_room.active && !dm_room.host) {
         /* The joined client's temporary world needs the same footprint as the

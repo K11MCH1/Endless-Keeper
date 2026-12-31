@@ -65,6 +65,24 @@ static TbBool make_thumbnail(struct PlayerCard *out, const struct Portrait *p)
     return true;
 }
 
+/* Online profiles without an uploaded image use a deterministic creature.
+ * Never substitute a local player's face when showing another account. */
+TbBool player_card_finish(struct PlayerCard *out, uint64_t created)
+{
+    if (!out->version) {
+        struct Portrait *creature = portrait_creature((int)(out->id%PortraitCreatures));
+        TbBool ok = make_thumbnail(out,creature);
+        portrait_release(creature);
+        if (!ok) return false;
+        out->version = CardVersion;
+        ++stamp;
+    }
+    const time_t when = (time_t)created;
+    const struct tm *date = gmtime(&when);
+    if (date) out->date = (date->tm_year+1900)*10000+(date->tm_mon+1)*100+date->tm_mday;
+    return true;
+}
+
 const struct PlayerCard *player_card_local(void)
 {
     if (local_card.version) return &local_card;

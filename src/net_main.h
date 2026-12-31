@@ -169,6 +169,7 @@ enum NetMessageType {
     NETMSG_HELLHOUND_CHAT,   /* Private Hellhound channel, routed to accepted members only */
     NETMSG_WORLD_PING,       /* Targeted Endless map signal */
     NETMSG_PROFILE,          /* Optional public player card, outside the world state */
+    NETMSG_ARENA,            /* Assigned matches only. No direct client result submissions. */
 };
 
 enum NetConnectionRole {

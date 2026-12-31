@@ -10,6 +10,7 @@
 
 /* No external discovery or simulation. Isolate the preferences file. */
 /* The test host has no save data. Two of the fifteen peers share portraits. */
+struct OnlineData online;
 const struct Career *profile_read(void) { return NULL; }
 void profile_add_totals(struct ProfileTotals *t,const struct CareerEntry *e) { assert(0); }
 const struct Portrait *portrait_current(void) { return NULL; }
@@ -35,6 +36,7 @@ int wnet_game_port_intercept(void *host) { return 0; }
 TbBool network_is_active(void) { return false; }
 GameTurn get_gameturn(void) { return 0; }
 int LbWarnLog(const char *format, ...) { return 0; }
+int LbErrorLog(const char *format, ...) { assert(0); return 0; }
 int LbSyncLog(const char *format, ...) { return 0; }
 struct PlayerInfo *get_player_f(PlayerNumber idx,const char *name) { return NULL; }
 NetUserId get_player_primary_user(const struct PlayerInfo *player) { return -1; }
@@ -216,6 +218,18 @@ int main(void)
 {
     assert(mkdtemp(test_dir) && !chdir(test_dir));
     test_map_library();
+    /* Assigned match cards come from the service, including our own. A
+     * reassigned bot seat never inherits an authenticated human card. */
+    dm_room.online = online.joined = true;
+    dm_room.self = 1;
+    roster->count = 2;
+    online.me.card.version = online.opponent.card.version = 1;
+    assert(dm_player_card(0) == &online.opponent.card && dm_player_card(1) == &online.me.card);
+    roster->member[0].bot = true;
+    assert(!dm_player_card(0) && !dm_player_card(2));
+    online.joined = false;
+    assert(!dm_player_card(1));
+    dm_leave();
     /* World List joins use the advertised port. Only a listener may request a mapping. */
     assert(!dm_connect("Guest","127.0.0.1",0));
     assert(!dm_connect("Guest","127.0.0.1",65536));

@@ -4,6 +4,7 @@
 #include "pre_inc.h"
 #include "world_cards.h"
 #include "player_card.h"
+#include "online_client.h"
 #include "dm_lobby.h"
 #include "net_state.h"
 #include "net_spectator.h"
@@ -55,7 +56,7 @@ const struct PlayerCard *world_player_card(int player)
     if (player < 0 || player >= PLAYERS_COUNT) return NULL;
     if (dm_room.active) return dm_player_card(dm_seat(player));
     if (!world_player_is_human(player) || player_is_placeholder(get_player(player))) return NULL;
-    if (player == my_player_number) return player_card_local();
+    if (player == my_player_number && !online.joined) return player_card_local();
     int user = get_player_primary_user(get_player(player));
     if (user < 0 || user >= MAX_NET_USERS || game.user_states[user].player_id != player) return NULL;
     if (user == SERVER_ID && netstate_is_server() && !netstate_dedicated()) return player_card_local();
@@ -79,6 +80,7 @@ void world_cards_message(NetUserId source, const char *data, size_t size)
 {
     if (dm_room.active || !world_endless_active() || source < 0 || source >= MAX_NET_USERS) return;
     if (netstate_is_server()) {
+        if (online_host_enabled()) return;
         struct CardPeer *peer = &users[source];
         uint64_t now = SDL_GetTicks();
         if (source == SERVER_ID || !peer->enabled || now < peer->next ||
@@ -91,7 +93,7 @@ void world_cards_message(NetUserId source, const char *data, size_t size)
         if (size == 1) { world_cards_forget((uint8_t)data[0]); return; }
         if (size < offsetof(struct PlayerCard,pixels)) return;
         int user = (uint8_t)data[offsetof(struct PlayerCard,slot)];
-        if (user < MAX_NET_USERS && user != netstate.my_id) store(user,data,size);
+        if (user < MAX_NET_USERS && (online.joined || user != netstate.my_id)) store(user,data,size);
     }
 }
 
@@ -109,7 +111,7 @@ static void transmit(int to, const struct PlayerCard *card, int user)
 
 void world_cards_client(void)
 {
-    if (!requested || sent == player_card_revision() || dm_room.active || SDL_GetTicks() < next_send) return;
+    if (online.joined || !requested || sent == player_card_revision() || dm_room.active || SDL_GetTicks() < next_send) return;
     const struct PlayerCard *card = player_card_local();
     next_send = SDL_GetTicks()+1500;
     if (!card) return;
@@ -137,6 +139,18 @@ void world_cards_server(NetUserMask clients)
             transmit(u,NULL,-1); /* Invite only clients that advertised support. */
             for (int j = 0; j < MAX_NET_USERS; ++j)
                 if (users[j].card || (j == SERVER_ID && !netstate_dedicated())) numask_add(&peer->pending,j);
+        }
+        if (online_host_enabled() && !peer->card && now >= peer->next) {
+            /* This roster is provided by the coordinator. Never relay a
+             * client-supplied profile as the owner of a trusted seat. */
+            peer->next = now+1200;
+            struct PlayerCard *card = calloc(1,sizeof(*card));
+            if (card && online_host_card(u,card)) {
+                peer->card = card;
+                queue_update(u);
+                numask_add(&peer->pending,u);
+                SYNCLOG("Online: shared profile for user %d (%d frames)",u,card->frames);
+            } else free(card);
         }
         /* Pace a late joiner's backlog. Coalesce updates to the same player. */
         if (!numask_any(peer->pending)) continue;

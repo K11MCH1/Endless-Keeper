@@ -4,15 +4,15 @@
  */
 enum ProfileAction {
     PrNone, PrOverview, PrEndless, PrDeathmatch, PrAchievements, PrStats, PrHistory,
-    PrOpponents, PrFormat, PrRules, PrPrev, PrNext, PrBack, PrPortrait, PrRow = 20,
+    PrOpponents, PrFormat, PrRules, PrPrev, PrNext, PrBack, PrPortrait, PrOnline, PrRow = 20, PrActions = 96,
     PrRows = 6, PrSidebar = 208, PrWidth = 800+PrSidebar, PrHeight = 516
 };
 static struct {
-    TbBool open, front, history, remote;
+    TbBool open, front, history, remote, online;
     char name[64];
     int tab, opponents, format, rules, page, detail, sheet, pages, hot;
     float u, x, y;
-    struct GmR hit[PrRow+PrRows];
+    struct GmR hit[PrActions];
     struct ProfileTotals worlds, matches;
     int rows[PrRows];
     uint32_t serial;
@@ -67,9 +67,14 @@ static void pp_date(char *dst, size_t n, uint64_t stamp)
 #include "player_badges.inc"
 #include "player_portrait_screen.inc"
 
+static void ol_close(void);
+static void ol_click(int action);
+static void ol_input(void);
+
 void profile_close(void)
 {
     if (!pp.open) return;
+    if (pp.online) ol_close();
     pp.open = false;
     pe_finish();
     um_host_forget(&pe_card);
@@ -112,6 +117,7 @@ static void pp_act(int action)
 {
     if (action <= PrNone || action >= PrRow+PrRows) return;
     if (pp.remote && action > PrAchievements && action != PrBack) return;
+    if (action == PrOnline && pp.front) { profile_online(); return; }
     if (action == PrPortrait) { pe.open = true; return; }
     if (action >= PrRow) {
         pp.detail = pp.rows[action-PrRow];
@@ -139,13 +145,14 @@ static void pp_act(int action)
 
 static int pp_hit(float x, float y)
 {
-    for (int i = 1; i < PrRow+PrRows; ++i)
+    for (int i = 1; i < PrActions; ++i)
         if (pp.hit[i].x1 > pp.hit[i].x0 && gm_in(&pp.hit[i],x,y)) return i;
     return PrNone;
 }
 
 void profile_test_click(int action)
 {
+    if (pp.open && pp.online) { ol_click(action); return; }
     if (pp.open && pe.open) { pe_test_click(action); return; }
     if (!pp.open || action < 1 || action >= PrRow+PrRows) return;
     struct GmR r = pp.hit[action];
@@ -158,6 +165,7 @@ void profile_test_click(int action)
 TbBool profile_input(void)
 {
     if (!pp.open) return false;
+    if (pp.online) { ol_input(); return true; }
     pe_poll();
     int a = 0;
     if (pe.open) pe_input();
@@ -181,6 +189,7 @@ static void pp_text(struct UiCanvas *c, float x, float y, float w, float h, int 
     float u = pp.u;
     x += PrSidebar;
     if (!c) {
+        if (pp.online && (ink == CgI_Dim || ink == CgI_Ember)) ink = CgI_Gold;
         cg_text(pp.x+x*u,pp.y+y*u,w*u,h*u,align,ink,px*u,text);
         return;
     }
@@ -482,12 +491,18 @@ static void pp_paint(struct UiCanvas *c)
         snprintf(value,sizeof(value),"%d / %d",page+1,pp.pages);
         pp_text(c,137,446,126,43,1,17,CgI_Gold,value);
     }
+    if (pp.front && !pp.remote && pp.tab == PrOverview &&
+        (frontend_menu_state == FeSt_MAIN_MENU || frontend_menu_state == FeSt_MP_MENU))
+        pp_button(c,PrOnline,422,446,151,43,world_text("Online"),false);
     pp_button(c,PrBack,584,446,184,43,world_text(pp.detail < 0 ? "Close" : "Back"),false);
 }
+
+#include "online_screen.inc"
 
 void profile_draw(void)
 {
     if (!pp.open) return;
+    if (pp.online) { ol_draw(); return; }
     const int w = max(1,ui_safe_right_edge()-ui_safe_left), h = max(1,ui_safe_bottom_edge()-ui_safe_top);
     const float fit = fminf(w/(PrWidth+18.f),h/(PrHeight+18.f));
     float scale = ui_scale_percent > 0 ? ui_scale_percent/100.f : 1;

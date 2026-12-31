@@ -47,6 +47,7 @@
 #include "thing_creature.h"
 #include "engine_camera.h"
 #include "dm_lobby.h"
+#include "online_host.h"
 #include "post_inc.h"
 
 #define THIN_JOIN_LOAD_MS 120000
@@ -507,6 +508,12 @@ void network_host_become_observer(void)
 /* a seated player's connection quiet this long: a joiner with its name is that player coming back */
 #define THIN_RECONNECT_QUIET_MS 10000
 
+TbBool network_seat_stalled(NetUserId user)
+{
+    const int quiet = enet_user_ms_since_receive(user);
+    return quiet < 0 || quiet >= THIN_RECONNECT_QUIET_MS;
+}
+
 /** Another joiner already has this name (a second window on the same PC shares its settings): a name of its own. */
 static void thin_unique_name(NetUserId id)
 {
@@ -593,15 +600,30 @@ static NetUserId party_joiner(uint64_t key, NetUserId except)
 }
 
 /** A seat nobody has (fresh: one without a dungeon standing, as a party's new players need). */
+static TbBool thin_seat_unused(PlayerNumber p)
+{
+    const struct PlayerInfo *player = get_player(p);
+    return get_player_primary_user(player) < 0 && player->player_name[0] == 0 && !world_seat_token(p) &&
+        player->victory_state == VicS_Undecided && !world_player_is_keeper(p) && !world_coop_held_key(p);
+}
+
+int network_free_world_seats(void)
+{
+    const PlayerNumber *seats = NULL;
+    const int count = world_seat_players(&seats);
+    int free_seats = 0;
+    for (int i = 0; i < count; ++i)
+        if (thin_seat_unused(seats[i])) ++free_seats;
+    return free_seats;
+}
+
 static PlayerNumber thin_free_seat(TbBool fresh, PlayerNumber except)
 {
     const PlayerNumber *seats = NULL;
     const int seat_count = world_seat_players(&seats);
     for (int s = 0; s < seat_count; s++) {
         const PlayerNumber p = seats[s];
-        struct PlayerInfo *player = get_player(p);
-        if ((p == except) || (get_player_primary_user(player) >= 0) || (player->player_name[0] != 0) || (world_seat_token(p) != 0)
-         || (player->victory_state != VicS_Undecided) || world_player_is_keeper(p) || (world_coop_held_key(p) != 0)) {
+        if (p == except || !thin_seat_unused(p)) {
             continue;
         }
         if (fresh && thing_exists(find_players_dungeon_heart(p))) {
@@ -647,7 +669,7 @@ static PlayerNumber thin_own_seat(uint64_t token, const char *name, TbBool coop,
                          solo; it came back into the dead dungeon (co-op audit 2026-11-15) */
         }
         const TbBool mine = ((token != 0) && (world_seat_token(p) == token))
-            || (!coop && (world_seat_token(p) == 0) && (strcmp(player->player_name, name) == 0));
+            || (!online_host_enabled() && !coop && (world_seat_token(p) == 0) && (strcmp(player->player_name, name) == 0));
         if (!mine) {
             continue;
         }
@@ -743,6 +765,10 @@ static void thin_seat_joiners(void)
                 if ((holder != SERVER_ID) && ((quiet_ms < 0) || (quiet_ms >= THIN_RECONNECT_QUIET_MS))) {
                     thin_drop_stale(holder, spectator->name, quiet_ms);
                     stale = true;
+                } else if (online_host_enabled()) {
+                    /* A signed-in player always owns exactly one dungeon. */
+                    netstate.sp->drop_user(spectator_id, NetJoin_Full);
+                    stale = true;
                 } else if ((holder != SERVER_ID) && (quiet_ms >= THIN_LIVE_QUIET_MS)) {
                     /* its old connection, gone quiet (a crash, a restart): this is the same player, who waits for it to
                        go (THIN_RECONNECT_QUIET_MS). It took the next variant and became a second player: a new seat,
@@ -794,7 +820,7 @@ static void thin_seat_joiners(void)
             seat = dm_ticket_player(party_key);
             returning = !dm_room.loading;
             if (seat == PLAYER_NONE || (player_exists(get_player(seat)) && get_player_primary_user(get_player(seat)) >= 0)) continue;
-        } else if (party_key != 0) {
+        } else if (party_key != 0 && !online_host_enabled()) {
             const NetUserId puser = party_seated_user(party_key);
             const NetUserId pconn = party_joiner(party_key, spectator_id);
             const uint64_t partner_base = (puser != INVALID_USER_ID) ? netstate.users[puser].reconnect_token
