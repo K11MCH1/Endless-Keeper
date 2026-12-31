@@ -42,6 +42,7 @@ int front_main_back_state(int state);
 TbBool front_main_background(void);
 /** After draw_gui: the main menu's title and buttons, or the page, painted. */
 void front_main_draw(void);
+void front_profile_poll(void);
 /** Opens Create World from the main menu (test hooks), its draft Game Rules reset. */
 void front_main_open_create_world(void);
 void front_main_seed_draft(char *saved, TbBool restore);

@@ -63,6 +63,8 @@ const char *world_seed_text(void);
  *  autosaves and its name in world_names.txt. The seed for the first world of a seed; "<seed>#<c>" for the next ones
  *  (c one of 2-9, a-z), the same world made again with its own saves. Kept in the save as the seed text. */
 const char *world_key_text(void);
+/** Public world instance identifier. Independent of seating and player identity. */
+uint64_t world_career_id(void);
 /** A key's seed and its copy tag: "4242#2" -> "4242", '2'; a plain seed -> itself, 0. False: no seed in it. */
 TbBool world_key_split(const char *key, char *seed, size_t seed_len, char *copy);
 /** After the level's map files are loaded: generates the first window around the start. */

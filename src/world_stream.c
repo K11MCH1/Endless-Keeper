@@ -1117,6 +1117,14 @@ TbBool world_player_is_keeper(PlayerNumber plyr_idx)
    old one's colour and "met" state there. kfx_rewindable: the thin-client stream sends these statics. */
 kfx_rewindable static int32_t slot_identity[PLAYERS_MAX];
 
+/* Only the world ID travels to clients. Profile contents never enter Game,
+ * saved worlds, checkpoints or replay packets. */
+kfx_rewindable static uint64_t career_world;
+uint64_t world_career_id(void)
+{
+    return career_world;
+}
+
 int32_t world_player_identity(PlayerNumber plyr_idx)
 {
     if (netstate_is_client() && (plyr_idx >= 0) && (plyr_idx < PLAYERS_MAX) && (slot_identity[plyr_idx] != 0)) /* mp: server */
@@ -7975,6 +7983,10 @@ void world_level_start(void)
         return;
     if (dm_room.active || dm_match_active())
         dm_debug_fog_reset();
+    else if (!replay.load_enable && (!network_is_active() || network_is_host())) {
+        netsec_random(&career_world,sizeof(career_world));
+        if (!career_world) career_world = 1;
+    }
     if (dm_match_active())
         dm_register_keepers();
     netstate_take_all_users();
@@ -16384,7 +16396,18 @@ static TbBool world_camera_load(const uint8_t *buf, size_t len)
     return true;
 }
 
+static void career_reset(void) { career_world = 0; }
+static size_t career_size(void) { return career_world ? sizeof(career_world) : 0; }
+static void career_save(uint8_t *buf) { memcpy(buf,&career_world,sizeof(career_world)); }
+static TbBool career_load(const uint8_t *buf, size_t len)
+{
+    if (len != sizeof(career_world)) return false;
+    memcpy(&career_world,buf,len);
+    return true;
+}
+
 static const struct WorldExtra world_extras[] = {
+    {0x31444957u, career_size, career_save, career_load, career_reset}, /* WID1 */
     {WORLD_EXTRA_GAMERULES, world_game_rules_save_size, world_game_rules_save, world_game_rules_load, world_game_rules_reset},
     {WORLD_EXTRA_WILD, world_wild_save_size, world_wild_save, world_wild_load, world_wild_reset},
     {WORLD_EXTRA_RAIDS, world_raids_extra_save_size, world_raids_extra_save, world_raids_extra_load, world_raids_extra_reset},
@@ -17893,6 +17916,18 @@ TbBool world_load_blob(const unsigned char *data, uint32_t len)
     }
     W.last_shift_turn = game.play_gameturn;
     W.rebind_hearts = true;
+    /* Older snapshots lack WID1. Reopening any of the same world's auto
+     * saves must choose the same ID, including tagged copies of a seed. */
+    if (!career_world && !blob_resync && world_endless_active()) {
+        uint8_t pub[NETSEC_KEY_LEN] = {0};
+        netsec_world_key(pub,NULL);
+        uint64_t h = UINT64_C(14695981039346656037);
+        for (size_t i = 0; i < sizeof(pub); ++i)
+            h = (h ^ pub[i]) * UINT64_C(1099511628211);
+        for (const unsigned char *p = (const unsigned char *)W.seed_text; *p; ++p)
+            h = (h ^ *p) * UINT64_C(1099511628211);
+        career_world = h ? h : 1;
+    }
     if (!blob_resync && !had_key)
         world_tokens_to_key();
     server_admin_log("world", "Loaded world seed %s: %lu chunks explored, %d keepers, %d portals", W.seed_text,

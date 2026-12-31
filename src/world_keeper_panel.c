@@ -1332,8 +1332,8 @@ static void kp_paint(TbBool base)
             um_heading(c, st, X(rx), Y(ry), S(20.0f), S(15.0f), world_text("Lifetime Record"));
         char vals[6][32];
         kp_stat_values(vals);
-        static const char *labels[6] = {"TIME PLAYED", "KEEPERS DEFEATED", "HEARTS LOST", "HEROES KILLED", "CREATURES KILLED",
-            "LONGEST DISTANCE DUG"};
+        static const char *labels[6] = {"Time played", "Keepers defeated", "Hearts lost", "Heroes killed", "Creatures killed",
+            "Longest distance dug"};
         const float gap = 12.0f, cw = (rw - gap) / 2.0f, ch = 78.0f, top = ry + 28.0f;
         for (int i = 0; i < 6; i++)
         {
@@ -2109,8 +2109,8 @@ static void kpc_background(struct GuiMenu *gmnu)
     snprintf(vals[3], sizeof(vals[3]), "%lu", (unsigned long)st->heroes_killed);
     snprintf(vals[4], sizeof(vals[4]), "%lu", (unsigned long)st->creatures_killed);
     snprintf(vals[5], sizeof(vals[5]), world_text("%lu slabs"), (unsigned long)st->dug_farthest);
-    static const char *labels[6] = {"TIME PLAYED", "KEEPERS DEFEATED", "HEARTS LOST", "HEROES KILLED", "CREATURES KILLED",
-        "LONGEST DISTANCE DUG"};
+    static const char *labels[6] = {"Time played", "Keepers defeated", "Hearts lost", "Heroes killed", "Creatures killed",
+        "Longest distance dug"};
     for (int r = 0; r < 6; r++)
     {
         const int ry = gy + U(KPC_TOP + 30 + 26 * r);

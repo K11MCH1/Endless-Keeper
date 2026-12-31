@@ -91,6 +91,7 @@
 #include "world_curtain.h"
 #include "world_faction_pick.h"
 #include "dm_lobby.h"
+#include "player_profile.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -1112,12 +1113,15 @@ static void keeper_gameplay_loop(void)
         if (frametime_enabled())
             framerate_measurement_capture(Framerate_FullFrame);
         gameplay_loop_logic();
+        profile_observe(false);
         gameplay_loop_draw();
         gameplay_loop_network();
         gameplay_loop_timestep();
 
         frametime_end_measurement(Frametime_FullFrame);
     } // end while
+    profile_observe(true);
+    profile_close();
     if (dm_room.returning) {
         turn_off_all_menus();
         free_swipe_graphic();

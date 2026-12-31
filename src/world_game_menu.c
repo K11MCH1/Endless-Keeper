@@ -108,7 +108,13 @@
 #include "bflib_inputctrl.h"
 #include "gui_soundmsgs.h"
 #include "dm_lobby.h"
+#include "player_profile.h"
+#include "player_portrait.h"
+#include "bflib_sprite.h"
+#include <SDL3/SDL.h>
 #include "dm_report.h"
+#include "front_network.h"
+#include <time.h>
 #include "world_level_window.h"
 #include "world_keeper_panel.h"
 #include "world_inventory.h"
@@ -4812,6 +4818,7 @@ TbBool world_game_menu_drag_at(long x, long y)
 }
 
 #include "world_dm_report.inc"
+#include "player_profile_screen.inc"
 
 TbBool world_game_menu_inputs(void)
 {

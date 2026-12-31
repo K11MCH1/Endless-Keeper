@@ -212,7 +212,7 @@ static struct {
 TbBool front_dm_touch(int phase, int x, int y)
 {
     if (phase < 0) { dm.slider_side = 0; memset(&dm_touch,0,sizeof(dm_touch)); return false; }
-    if (!dm.home || !dm.open || dm_room.active || frontend_menu_state != FeSt_SP_CREATE) return false;
+    if (profile_visible() || !dm.home || !dm.open || dm_room.active || frontend_menu_state != FeSt_SP_CREATE) return false;
     if (phase == 0) {
         if (ui_edit_menu_open() || front_main_holding()) return false;
         const struct FmPage *p = fm_page();
@@ -321,6 +321,7 @@ static void dm_front_tick(void)
             }
         }
     }
+    if (profile_visible()) return;
     dm_process_touch();
     if (!dm.home || dm_room.active) return;
     if (dm.picker.open && dm.picker.selected >= 0) {
@@ -853,7 +854,8 @@ static void dm_layout(struct FmPage *p)
     ready_button->text2 = dm.title;
     ready_button->off = !dm_map_ready() && !mine->ready;
     ready_button->style = mine->ready || ready_button->off ? UmB_Normal : UmB_Primary;
-    BTN(FmI_DmBack,tx,height-footer,tw,footer,world_text("Back"));
+    BTN(FmI_DmBack,tx,height-footer,(tw-gap)*.5f,footer,world_text("Back"));
+    BTN(FmI_Profile,tx+(tw+gap)*.5f,height-footer,(tw-gap)*.5f,footer,world_text("Player Profile"));
     struct FmEl *start = BTN(FmI_DmStart,mapx,height-footer,mapw,footer,world_text("Start match"));
     start->off = !dm_can_start() || !dm_map_ready();
     if (!start->off) start->style = UmB_Primary;

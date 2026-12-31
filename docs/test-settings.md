@@ -5,6 +5,8 @@ Use disposable game data and an isolated network for multiplayer checks.
 | Setting | Behaviour |
 | --- | --- |
 | `KFX_WORLD_MENU` | Comma-separated frontend steps. `W` opens the World List and `V` refreshes it. `bN` clicks the enabled button with ID N. `v0` opens a loopback client with a test name. `v1` and `v2` send General and Team messages. `v3` logs membership, chat counts and start eligibility. `v5` holds the chat box, `v6` fills its history, `v7` swipes up two rows, `v8` enters 12345678 in the focused Seed box, `v9` scrolls down one wheel step, `v10` tries to enter 123456789 and should leave 12345678, `v11` drags the list thumb to the bottom, `v12` and `v13` drag the size slider to its minimum and maximum, `v14` and `v16` fill a solo lobby to 14 or 16 participants with bots and `v100` through `v355` tap a placed control with ID minus 100. |
+| `KFX_RULETEST=profiles` | With `KFX_WORLD_SOCIALTEST=30p`, check that Social opens the profile, the local keeper has one record for the world and that record includes time, level and kills. |
+| `KFX_WORLD_SOCIALTEST=30p` | Open Social 30 turns into the session, click Player Profile after 12 more turns and close both panels after the checks. |
 | `KFX_DM_TEST_SETTINGS=1` | Let scripted hosts read and update `deathmatch-settings.bin` in the disposable save folder. Menu automation otherwise ignores host preferences. |
 | `KFX_DM_OFFLINE=1` | Open a local lobby without creating a listening socket. |
 | `KFX_CHATBOX_IME=50` | Simulate a keyboard covering half the screen while typing. |
@@ -34,3 +36,27 @@ For multiplayer, leave the offline switch unset, use `s41,b157` on the host and 
 For a rematch, put `@` after the launch step on each machine, then ready both humans and start again on the host. The marker waits for the lobby to return. The report driver saves the prompt and tabs in `scrshots/dm_report_0.png` through `dm_report_4.png`, plus `dm_report_5.png` if waiting on a live match. Check that the last name stays highlighted after the pointer moves away, the log shows the pin clearing to -1 on an outside click, and an early report's duration stays fixed on every tab. The second round runs the usual rule checks.
 
 The standalone tests in `tests/world_gen` cover rules, arena generation and a host with 15 ENet test peers. Compile with assertions enabled. The lobby test includes the protocol implementation and uses real loopback sockets with stub map generation and deterministic test tickets. Link the engine compression wrappers and zlib. The test checks early and final report delivery, eliminated seat rejection, preserved rules and slots, and fresh tickets for a rematch. Run it in an isolated network namespace.
+
+## Player Profile
+
+Use `KFX_WORLD_MENU=t350,b96,z2,z6,z3,z6,z7,z8,z9,z4,z12` to test navigation. `b96` clicks the portrait in the main menu or opens the profile button in the lobby. Each `zN` checks the actual control under its centre and logs the action and hit ID.
+
+| Steps | Controls |
+| --- | --- |
+| `z1` to `z4` | Overview, Endless, Deathmatch, Achievements |
+| `z5`, `z6` | Stats, History |
+| `z7` to `z9` | Opponents, teams or free for all, ruleset |
+| `z10`, `z11`, `z12` | Previous page, next page, back or close |
+| `z13` | Open the portrait picker |
+| `z20` to `z25` | Open one of the six visible history rows |
+| `z30`, `z31` | Upload image, edit current |
+| `z32`, `z33` | Apply, cancel |
+| `z34` to `z36` | Rotate, mirror, reset |
+| `z37` to `z40` | Zoom out, zoom in, click slider centre, drag the preview |
+| `z50` to `z79` | Choose a creature in row order |
+
+With `KFX_WORLD_MENU` set, `KFX_PORTRAIT_TEST` supplies a local image path to the file selection callback without opening the native dialog. Use an isolated save folder and `t350,b96,z13,z30,z39,z40,z34,z35,z32,z12` to import, adjust and save. Restart with `t350,b96,z13,z31,z33,z33,z12` to check playback and framing. The standalone test in `tests/world_gen/player_portraits.c` takes the SDL3_image test directory as its argument.
+
+For the world test, use the two profile switches above and `KFX_WORLD_MENU=t350,s40,y732,c` with an empty save folder. After saving, restart with `t350,C`. The entry count should stay at one and time should increase. Create a second world with the same seed and check for two entries.
+
+For a match, add `@,t400,b96,z3,z6,z20,z12,z12` after starting a scripted round with the normal report test. Verify a single victory for the host and a defeat for the opposing guest. Reopen with another nickname and check the same history. The standalone test in `tests/world_gen/player_profiles.c` also exercises early elimination, host changes, rematches, draws, forfeits and damaged files.

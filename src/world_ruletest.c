@@ -195,6 +195,7 @@
 #include "world_level_window.h"
 #include "world_seek.h"
 #include "world_social.h"
+#include "player_profile.h"
 #include "world_caretaker.h"
 #include "post_inc.h"
 
@@ -1939,6 +1940,36 @@ static void rt_load_server(void)
     rt_fingerprint(PLAYER0, fp, sizeof(fp));
     rt_check("loaded", true, "the save loaded; at turn %lu: %s", (unsigned long)game.play_gameturn, fp);
     rt_value("fingerprint", "%s", fp);
+    rt_done();
+}
+
+/* Open Social with KFX_WORLD_SOCIALTEST=30p. Exercise the actual profile
+ * button in both direct and built-in games and verify what the player sees. */
+static void rt_profiles(void)
+{
+    if (netstate_dedicated()) { rt_done(); return; }
+    static long first = -1;
+    if (first < 0) first = (long)game.play_gameturn;
+    if ((long)game.play_gameturn-first < 78) return;
+    rt_check("social",profile_visible(),"Social opens the local player profile");
+    const struct Career *db = profile_read();
+    const uint64_t id = world_career_id();
+    const struct CareerEntry *row = NULL;
+    int copies = 0;
+    if (db) for (uint32_t i = 0; i < db->count; ++i) {
+        const struct CareerEntry *e = &db->rows[i];
+        if (e->result == CareerWorld && e->id == id && e->self == my_player_number) {
+            row = e;
+            ++copies;
+        }
+    }
+    rt_check("unique",id && copies == 1 && !profile_save_failed(),"saved dungeon records for this keeper %d, world ID present %d, keeper %d",
+        copies,id != 0,(int)my_player_number);
+    const struct WorldPlayerStats *stats = world_player_stats(my_player_number);
+    rt_check("progress",row && row->seconds && row->world.hearts >= stats->hearts &&
+        row->world.heroes >= stats->heroes_killed && row->world.level >= (unsigned)world_player_level(my_player_number),
+        "recorded at least the observed level and kills, time %u",row ? row->seconds : 0);
+    if (db) rt_value("entries","%u",db->count);
     rt_done();
 }
 
@@ -17367,6 +17398,7 @@ static const struct RtScenario rt_scenarios[] = {
     {"workshop", rt_workshop_server, NULL, NULL},
     {"levels", rt_levels_server, NULL, NULL},
     {"names", rt_names_server, rt_names_client, NULL},
+    {"profiles", rt_profiles, rt_profiles, NULL},
     {"save", rt_save_server, NULL, NULL},
     {"lights", rt_lights_server, NULL, NULL},
     {"load", rt_load_server, rt_load_client, NULL},

@@ -69,6 +69,7 @@
 #include "gui_parchment.h"
 #include "front_simple.h"
 #include "dm_lobby.h"
+#include "player_profile.h"
 #include "front_network.h"
 #include "world_loading.h"
 #include "chat_box.h"
@@ -102,7 +103,7 @@ extern const unsigned int front_cursor_png_size;
    own; the pages' are frontend_button_info's empty entries, so the stock look-ups by them stay inside it. */
 enum FmId {
     FmI_None = 0,
-    FmI_Single = 118, FmI_Multi = 4, FmI_Options = 97, FmI_Quit = 5,
+    FmI_Single = 118, FmI_Multi = 4, FmI_Profile = 96, FmI_Options = 97, FmI_Quit = 5,
     FmI_Campaign = 2, FmI_Continue = 8, FmI_MapPacks = 106, FmI_Load = 3, FmI_Scores = 104, /* (Android's rows) */
     FmI_Row0 = 41, /* the list's rows: FmI_Row0 .. FmI_Row0 + FM_ROWS - 1 */
     FmI_Play = 49, FmI_New = 50, FmI_Delete = 51, FmI_Back = 52,
@@ -295,6 +296,7 @@ static const char *fm_label(int id)
     case FmI_Single: return world_text("Singleplayer");
     case FmI_Deathmatch: return world_text("Deathmatch");
     case FmI_Multi: return world_text("Multiplayer");
+    case FmI_Profile: return world_text("Player Profile");
     case FmI_Options: return world_text("Options");
     case FmI_Quit: return world_text("Quit Game");
     case FmI_Campaign: return get_string(GUIStr_MnuCampaign);
@@ -1035,6 +1037,10 @@ static void fm_click(struct GuiButton *gbtn)
         dm_action(id);
         break;
     case FmI_Single: fm_singleplayer(); break;
+    case FmI_Profile:
+        if (fm_input_is_mine()) finish_button_area_input();
+        profile_show(true);
+        break;
     case FmI_Multi: frontend_set_state(FeSt_MP_MENU); break;
     case FmI_Options: frontend_set_state(FeSt_FEOPTIONS); break;
     case FmI_Quit: frontend_set_state(FeSt_QUIT_GAME); break;
@@ -2164,6 +2170,15 @@ TbBool front_main_background(void)
     return false;
 }
 
+void front_profile_poll(void)
+{
+    /* Do not stall a guest's reliable lobby channel while the modal owns input. */
+    if (dm.home && dm.open) {
+        dm_front_tick();
+        if (dm_room.active || !dm.open) profile_close();
+    }
+}
+
 void front_main_draw(void)
 {
     fm_draws++;
@@ -2219,6 +2234,7 @@ void front_main_setup(int state)
 
 void front_main_shutdown(int state)
 {
+    profile_close();
     if (fm_input_is_mine())
     {
         input_button = NULL;
@@ -2240,7 +2256,14 @@ TbBool front_main_test_step(char cmd, int arg)
 {
     switch (cmd)
     {
-    case 'b': /* KFX_WORLD_MENU: click a specific placed button, also on sorted team sheets. */
+    case 'z': profile_test_click(arg); return true;
+    case 'b':
+        if (arg == FmI_Profile && frontend_menu_state == FeSt_MAIN_MENU) {
+            profile_menu_test();
+            return true;
+        }
+        /* fall through */
+        /* KFX_WORLD_MENU: click a specific placed button, also on sorted team sheets. */
     case 'k':
     {
         /* the arg-th clickable button that is on the screen, clicked (as the mouse would) */
@@ -2483,6 +2506,7 @@ static struct GuiButtonInit fm_create_buttons[] = {
   FM_BTN(fm_click, 0, FmI_DmSize, fm_place),
   FM_BTN(fm_click, 0, FmI_DmRoll, fm_place),
   FM_BTN(fm_click, 0, FmI_DmBack, fm_place),
+  FM_BTN(fm_click, 0, FmI_Profile, fm_place),
   FM_BTN(fm_click, 0, FmI_DmStart, fm_place),
 #define DM_CONTROL(id) FM_BTN(fm_click, 0, id, fm_place)
   DM_CONTROL(FmI_DmOptions), DM_CONTROL(FmI_DmApply), DM_CONTROL(FmI_DmCancel),

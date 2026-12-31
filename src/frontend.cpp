@@ -126,6 +126,7 @@
 #include "world_rules.h"
 #include "world_game_menu.h"
 #include "dm_lobby.h"
+#include "player_profile.h"
 #include "ui_edit.h"
 #include "world_rules_screen.h"
 #include "world_loading.h"
@@ -3083,6 +3084,7 @@ FrontendMenuState frontend_setup_state(FrontendMenuState nstate)
               change_campaign(CampgnT_Default,"");
           }
           /* endless (2026-12-07): the new main menu's buttons (front_main.c), or the old ones (WINDOW_STYLE=CLASSIC) */
+          profile_read();
           frontend_main_menu.buttons = front_main_modern() ? front_main_buttons : frontend_main_menu_buttons;
           turn_on_menu(GMnu_FEMAIN);
           last_mouse_x = GetMouseX();
@@ -3467,6 +3469,17 @@ void frontend_input(void)
     if (front_main_holding())
     {
         get_frontend_global_inputs();
+        get_screen_capture_inputs();
+        return;
+    }
+    if (frontend_menu_state == FeSt_MAIN_MENU && !profile_visible() && profile_menu_input()) {
+        time_last_played_demo = LbTimerClock();
+        return;
+    }
+    if (profile_visible()) {
+        time_last_played_demo = LbTimerClock();
+        front_profile_poll();
+        profile_input();
         get_screen_capture_inputs();
         return;
     }
@@ -3910,14 +3923,20 @@ short frontend_draw(void)
         if (world_menu_join_quiet()) /* endless (2026-12-07): a world joined from the new menus: no lobby screen */
             break;
         ui_blit_palette = frontend_palette; /* (endless: the software renderer's Molten windows in the frontend's palette) */
-        uf_begin(); /* endless, the screens behind the main menu in the Molten look (ui_front.c) */
-        draw_gui();
-        front_main_draw(); /* endless, the main menu and its pages (front_main.c) */
-        world_ui_front_flush(); /* endless, the modern main menu: its buttons painted together */
-        uf_flush();
-        world_game_menu_front_draw(); /* endless (2026-12-08): the Options (world_game_menu.c) */
-        world_rules_screen_draw(); /* endless (2026-12-10): Create World's Game Rules (world_rules_screen.c) */
-        ui_edit_draw();
+        /* Keep the scenery, but don't paint the main menu through the translucent profile. */
+        if (frontend_menu_state != FeSt_MAIN_MENU || !profile_visible())
+        {
+            uf_begin(); /* endless, the screens behind the main menu in the Molten look (ui_front.c) */
+            draw_gui();
+            front_main_draw(); /* endless, the main menu and its pages (front_main.c) */
+            world_ui_front_flush(); /* endless, the modern main menu: its buttons painted together */
+            uf_flush();
+            world_game_menu_front_draw(); /* endless (2026-12-08): the Options (world_game_menu.c) */
+            world_rules_screen_draw(); /* endless (2026-12-10): Create World's Game Rules (world_rules_screen.c) */
+            ui_edit_draw();
+            if (frontend_menu_state == FeSt_MAIN_MENU) profile_menu_draw();
+        }
+        profile_draw();
         ui_blit_palette = NULL;
         break;
     case FeSt_LAND_VIEW:

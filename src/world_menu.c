@@ -608,11 +608,15 @@ static void wm_continue_maintain(struct GuiButton *gbtn)
         gbtn->flags &= ~LbBtnF_Enabled;
 }
 
+static void wm_remember_slot(int slot);
+
 static void wm_continue(struct GuiButton *gbtn)
 {
     int slot = wm_continue_slot();
-    if (slot >= 0)
+    if (slot >= 0) {
+        wm_remember_slot(slot);
         wm_load_slot(slot);
+    }
 }
 
 static void wm_load_game_maintain(struct GuiButton *gbtn)
@@ -1097,6 +1101,15 @@ void world_menu_worlds_entry(int i, char *name, size_t name_len, char *detail, s
 
 /* the name of the world this game plays, as the Singleplayer page shows it ("" when it isn't known: the old menus) */
 static char wm_playing_name[64] = "";
+
+static void wm_remember_slot(int slot)
+{
+    wm_playing_name[0] = 0;
+    wm_worlds_make();
+    for (int i = 0; i < wm_worlds_count; ++i)
+        if (wm_worlds[i].slot == slot)
+            wm_copy(wm_playing_name,sizeof(wm_playing_name),wm_worlds[i].name);
+}
 
 const char *world_menu_playing_name(void)
 {
@@ -1720,6 +1733,7 @@ static void wl_join_server(int i)
         front_dm_join(wl_name,host,sv->port);
         return;
     }
+    wm_copy(wm_playing_name,sizeof(wm_playing_name),sv->title);
     /* co-op: in a party, the partner follows into the same world, and both logins carry the party's key */
     net_party_key = (wl_follow_key != 0) ? wl_follow_key : wnet_menu_party_go(sv->id);
     wl_follow_key = 0;
