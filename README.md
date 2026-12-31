@@ -161,6 +161,9 @@ every run is new, every tunnel can lead somewhere, and your dungeon keeps growin
 
 | | Feature | What it means |
 |:-:|---|---|
+| ⚔️ | [**Deathmatch**](docs/deathmatch.md) | Open **Multiplayer → Deathmatch** to host a match for up to 16 human and AI Keepers. Pick teams, claim starting Hearts and choose Classic or Endless rules. Join through the **World List**. |
+| 🖼️ | [**Player Profile**](docs/deathmatch.md#player-profile) | Select your portrait in the top left of the main menu. Customize your picture and track statistics, achievements and history separately for Endless and Deathmatch. |
+| 🏆 | [**Online accounts**](docs/deathmatch.md#online-accounts) | Register with a username and password under **Multiplayer → Online**, or skip registration and keep playing locally. Only matches and worlds on dedicated Online servers count toward profile levels and leaderboards. |
 | 🏠 | **Take your world Online** | Turn on **Online** in the Game Menu and others can join the world you are playing, at any time, with a password if you set one. Each player gets their own start in the same world, 1,000 to 2,000 slabs from the nearest other player. |
 | 📋 | **World List** | Browse the worlds that are online with their players and ping. Worlds on your network show up by themselves, **Direct IP** connects to an address, and **Add World** keeps it in the list as a favourite. A padlock marks worlds that need a password. |
 | 🤝 | **Social and friends** | The Social screen lists the world's players and the enemy keepers you have met, with their level, creatures, rooms, time played and ping. Send a Friend Request: friends are allied both ways. |

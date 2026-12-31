@@ -36,16 +36,16 @@ A username is public and fixed. Choose a pseudonym. There is no email registrati
 
 Use Python 3.10 or later, a dedicated game installation for each active slot, a private directory outside that installation and the repository, and a reachable UDP endpoint. On Windows use the 32-bit executable for headless software rendering. Use a supported Linux build on Linux. The supervisor disables port forwarding and public hub discovery. Provision networking separately.
 
-Choose a unique slot ID, display name, public DNS name or IPv4 address, UDP port and game build. The build is `ek1-` followed by the engine's release number. The examples use release 41.9 and illustrative paths. Replace them with real installation paths, the operator's endpoints and the correct Worker origin. Never use a personal game installation or a personal save directory.
+Choose a unique slot ID, display name, public DNS name or IPv4 address, UDP port and game build. The build is `ek1-` followed by the engine's release number. The examples use release 44 and illustrative paths. Replace them with real installation paths, the operator's endpoints and the correct Worker origin. Never use a personal game installation or a personal save directory.
 
 ```sh
 python3 host/host.py init /srv/ek-private/arena.json \
   --kind arena --id arena1 --name "Arena One" --game /srv/ek-arena/keeperfx \
-  --host arena.example.org --port 5601 --build ek1-41.9 \
+  --host arena.example.org --port 5601 --build ek1-44 \
   --url https://endless-keeper-online.endless-keeper.workers.dev
 python3 host/host.py init /srv/ek-private/world.json \
   --kind world --id world1 --name "The Depths" --game /srv/ek-world/keeperfx \
-  --host world.example.org --port 5602 --build ek1-41.9 --seed 73041926 \
+  --host world.example.org --port 5602 --build ek1-44 --seed 73041926 \
   --url https://endless-keeper-online.endless-keeper.workers.dev
 ```
 

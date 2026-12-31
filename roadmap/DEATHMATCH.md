@@ -4,7 +4,7 @@ Los cambios de esta rama se activan únicamente en partidas DM. Se conservan las
 
 ## Sala multijugador
 
-La entrada actual es **Multijugador → Combate a muerte**. El anfitrión entra directamente en la sala. Los invitados se conectan desde la lista de mundos, que muestra el tipo de partida y las ausencias. La sala admite hasta 14 participantes, con cualquier combinación de jugadores y rivales de IA. La [guía de Deathmatch](../docs/deathmatch.md) describe los equipos, las plazas, el chat, los mapas y la carga sincronizada. Las fases siguientes conservan el historial del prototipo.
+La entrada actual es **Multijugador → Combate a muerte**. El anfitrión entra directamente en la sala. Los invitados se conectan desde la lista de mundos, que muestra el tipo de partida y las ausencias. La sala admite hasta 16 participantes, con cualquier combinación de jugadores y rivales de IA. La [guía de Deathmatch](../docs/deathmatch.md) describe los equipos, las plazas, el chat, los mapas y la carga sincronizada. Las fases siguientes conservan el historial del prototipo.
 
 ## Principio de arquitectura (primer punto a resolver)
 
