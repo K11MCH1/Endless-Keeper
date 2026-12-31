@@ -50,7 +50,9 @@ PKG_MAPPACK_FILES = \
 	$(patsubst %,pkg/%,$(foreach mappack,$(MAPPACKS),$(wildcard levels/$(mappack)_cfgs/*.cfg))) \
 	$(patsubst %,pkg/%,$(foreach mappack,$(MAPPACKS),$(wildcard levels/$(mappack)_cfgs/*.toml)))
 PKG_MAPPACK_DIRS = $(sort $(dir $(PKG_MAPPACK_FILES)))
-PKG_MP_MAPPACK_FILES := $(patsubst multiplayer/%,pkg/multiplayer/%,$(shell find multiplayer -type f))
+# Make splits the names of Deathmatch maps at spaces. Stage the directory
+# as one prerequisite and let the shell expand the map names when copying.
+PKG_MP_MAPPACK_FILES := $(patsubst multiplayer/%,pkg/multiplayer/%,$(shell find multiplayer -type f ! -path 'multiplayer/developer/*')) pkg/multiplayer/developer
 PKG_MP_MAPPACK_DIRS = $(sort $(dir $(PKG_MP_MAPPACK_FILES)))
 PKG_BIN = pkg/$(notdir $(BIN))
 PKG_BIN_MAP = $(PKG_BIN:%.exe=%.map)
@@ -166,6 +168,11 @@ pkg/levels/%.txt: levels/%.txt | $(PKG_MAPPACK_DIRS)
 
 pkg/levels/%.toml: levels/%.toml | $(PKG_MAPPACK_DIRS)
 	$(CP) $^ $@
+
+.PHONY: pkg/multiplayer/developer
+pkg/multiplayer/developer:
+	$(MKDIR) "$@"
+	$(CP) multiplayer/developer/*.dmap multiplayer/developer/*.lof "$@/"
 
 pkg/multiplayer/%: multiplayer/% | $(PKG_MP_MAPPACK_DIRS)
 	$(CP) $< $@

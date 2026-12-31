@@ -351,6 +351,7 @@ src/ver_defs.h: FORCE version.mk Makefile
 		"#define GIT_REVISION \"$$(git describe --always)\"" \
 		'#define ENDLESS_RELEASE "$(ENDLESS_RELEASE)"' \
 		'#define ENDLESS_STAGE "$(ENDLESS_STAGE)"' \
+		'#define ENDLESS_EDITION_SUFFIX "$(if $(and $(filter Alpha,$(ENDLESS_STAGE)),$(ALPHA_EDITION)), - $(ALPHA_EDITION))"' \
 		> "$@.tmp"
 	@cmp -s "$@.tmp" "$@" || $(MV) "$@.tmp" "$@"; $(RM) "$@.tmp"
 tests: $(TEST_BIN) $(TEST_BIN:%.exe=%.map)

@@ -68,7 +68,10 @@ final class EndlessBranches {
                 if (!app.optString("digest").matches("sha256:[0-9a-f]{64}") ||
                     !data.optString("digest").matches("sha256:[0-9a-f]{64}")) continue;
                 String label = version;
-                if ((app.optString("label")+data.optString("label")).contains("Hellhound")) label += " · Hellhound";
+                String buildLabel = data.optString("label");
+                if (buildLabel.startsWith("Deathmatch - ")) label += " · Deathmatch";
+                else if (buildLabel.startsWith("Hellhound - ") || app.optString("label").startsWith("Hellhound - "))
+                    label += " · Hellhound";
                 builds.put(new JSONObject().put("version",version).put("label",label).put("tag",tag)
                         .put("apk",app.getString("name")).put("patch",patch)
                         .put("apkHash",app.getString("digest")).put("patchHash",data.getString("digest")));

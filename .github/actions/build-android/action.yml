@@ -57,6 +57,7 @@ runs:
         python3 android/scripts/build_engine.py --src "$tree" --build-number "$build" \
           --revision "$(git rev-parse --short HEAD)-android" --suffix Alpha \
           --define "ENDLESS_RELEASE=${R:-dev}" --define "ENDLESS_STAGE=${S:-Alpha}" \
+          --define "ENDLESS_EDITION_SUFFIX=${ALPHA_EDITION:+ - $ALPHA_EDITION}" \
           --work "$RUNNER_TEMP/ek-engine" --kit android/kit/engine-kit.zip --libs android/prebuilt/arm64-v8a \
           --native android/native --skip-seams 29 --extra-seams android/kit/seams-5593.json --ndk "$ANDROID_NDK"
         mkdir -p "$RUNNER_TEMP/ek-native"
