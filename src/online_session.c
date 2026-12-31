@@ -94,3 +94,27 @@ TbBool online_session_file(const char *origin, char *token, TbBool save)
     online_wipe(&session,sizeof(session));
     return ok;
 }
+
+/* This plain-text export is made only on the player's explicit request.
+ * Never overwrite an existing file or include a password or session key. */
+TbBool online_save_recovery(const char *path, const char *text)
+{
+    const size_t len = strlen(text);
+#ifdef _WIN32
+    SDL_IOStream *file = SDL_IOFromFile(path,"wbx");
+    if (!file) return false;
+    TbBool ok = SDL_WriteIO(file,text,len) == len;
+    if (!SDL_CloseIO(file)) ok = false;
+#else
+#ifdef KFX_ANDROID
+    /* The Android document picker creates the file and grants access by URI. */
+    if (!strncmp(path,"content://",10)) return SDL_SaveFile(path,text,len);
+#endif
+    int fd = open(path,O_WRONLY|O_CREAT|O_EXCL,0600);
+    if (fd < 0) return false;
+    TbBool ok = write(fd,text,len) == (ssize_t)len;
+    if (close(fd)) ok = false;
+#endif
+    if (!ok) SDL_RemovePath(path);
+    return ok;
+}

@@ -6,7 +6,7 @@ import { Service } from '../src/service.mjs'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { randomHex, tier, elo } from '../src/rules.mjs'
+import { randomHex, digest, tier, elo } from '../src/rules.mjs'
 
 test('registration, privacy, login, friends, authorization and queue', async t => {
   await smoke((await fixture(t)).dispatch)
@@ -383,4 +383,87 @@ test('history shows the rating change for the selected season or the whole caree
   assert.equal(career.items.length, 2)
   assert.equal(career.items.reduce((rating, m) => rating + m.delta, 1000), career.rank.rating)
   assert.notEqual(career.items[0].delta, current.items[0].delta)
+})
+
+test('a recovery code identifies one player and resets their password exactly once', async t => {
+  const f = await players(t)
+  const { db, dispatch, post, a, b, people: [owner] } = f
+  const { name, id, salt, proof, code } = owner
+  assert.ok(/^[2-9a-hj-np-z]{13}$/.test(code))
+  assert.ok(!db.one('SELECT 1 FROM recovery_codes WHERE hash=?', code))
+  const second = await post('login', null, { name, salt, proof, remember: 1 })
+  for (const reply of [second, await post('profile', a), await post('profile', b, { id }),
+    await post('account', null, { name })]) {
+    assert.ok(!('code' in reply) && !JSON.stringify(reply).includes(code))
+  }
+  await match(f)
+  const before = await post('profile', a)
+  const printed = [code.slice(0, 4), code.slice(4, 9), code.slice(9)].join('-').toUpperCase()
+  const lookup = await post('recovery/lookup', null, { code: printed })
+  assert.deepEqual(Object.keys(lookup).sort(), ['name', 'ok', 'salt', 'season'])
+  assert.equal(lookup.name, name)
+  assert.ok(lookup.salt !== salt)
+  await post('recovery/reset', null, { code, salt, proof }, 400)
+  await post('recovery/reset', null, { code, salt: lookup.salt }, 400)
+  await post('profile', a)
+  const next = { salt: lookup.salt, proof: randomHex(32) }
+  const attempt = () => dispatch(new Request('https://local.invalid/v1/recovery/reset', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code, ...next, id: f.people[1].id })
+  }))
+  const results = await Promise.all([attempt(), attempt()])
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 400])
+  const issued = await results.find(r => r.ok).json()
+  assert.ok(!issued.device && issued.code !== code && issued.name === name)
+  assert.ok(/^[2-9a-hj-np-z]{13}$/.test(issued.code))
+  await post('recovery/lookup', null, { code }, 400)
+  await post('recovery/reset', null, { code, ...next }, 400)
+  await post('profile', a, {}, 401)
+  await post('profile', second.device, {}, 401)
+  await post('profile', b)
+  await post('login', null, { name, salt, proof }, 401)
+  const after = await post('login', null, { name, ...next })
+  assert.equal(after.id, id)
+  assert.equal(after.xp, before.xp)
+  assert.deepEqual(after.stats, before.stats)
+  assert.equal((await post('recovery/lookup', null, { code: issued.code })).name, name)
+})
+
+test('existing accounts can issue a code only with their own session and current password', async t => {
+  const { db, post, a, b, people: [owner] } = await players(t)
+  db.run('DELETE FROM recovery_codes WHERE player=?', owner.id)
+  const credentials = { salt: owner.salt, proof: owner.proof }
+  await post('recovery/replace', null, credentials, 401)
+  await post('recovery/replace', b, credentials, 401)
+  await post('recovery/replace', a, { ...credentials, proof: randomHex(32) }, 401)
+  const first = await post('recovery/replace', a, credentials)
+  const lookup = await post('recovery/lookup', null, { code: first.code })
+  const second = await post('recovery/replace', a, credentials)
+  assert.ok(/^[2-9a-hj-np-z]{13}$/.test(second.code))
+  await post('recovery/reset', null, { code: first.code, salt: lookup.salt, proof: randomHex(32) }, 400)
+  assert.equal((await post('recovery/lookup', null, { code: second.code })).name, owner.name)
+  await post('profile', a)
+})
+
+test('unknown recovery codes, names and public IDs cannot reset an account and attempts are limited', async t => {
+  const { post, clock, people: [owner] } = await players(t)
+  for (const code of [null, '', owner.name, owner.id, [], {}, randomHex(16), randomHex(32), 1, ' ']) {
+    const reply = await post('recovery/lookup', null, { code }, 400)
+    assert.ok(reply.error === 'code' && !reply.name)
+  }
+  await post('recovery/reset', null, {}, 429)
+  clock.now += 60
+  assert.equal((await post('recovery/lookup', null, { code: owner.code })).name, owner.name)
+})
+
+test('older printed codes still work and rotate to the short format', async t => {
+  const { db, post, people: [owner] } = await players(t)
+  const code = randomHex(16)
+  db.run('UPDATE recovery_codes SET hash=? WHERE player=?', await digest('ek-recovery:' + code), owner.id)
+  const printed = code.toUpperCase().match(/.{4}/g).join('-')
+  const { name, salt } = await post('recovery/lookup', null, { code: printed })
+  assert.equal(name, owner.name)
+  const fresh = await post('recovery/reset', null, { code, salt, proof: randomHex(32) })
+  assert.ok(/^[2-9a-hj-np-z]{13}$/.test(fresh.code))
+  await post('recovery/lookup', null, { code }, 400)
 })

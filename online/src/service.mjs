@@ -4,7 +4,8 @@ import { profile, edit, friends, board, history, rankFor } from './profiles.mjs'
 import { arenaAction, expire, queueAction } from './arena.mjs'
 import { worldAction, worldSync } from './world.mjs'
 
-const routes = new Set(['account', 'register', 'login', 'revoke', 'unlink', 'profile', 'edit',
+const publicRoutes = new Set(['account', 'register', 'login', 'recovery/lookup', 'recovery/reset'])
+const routes = new Set([...publicRoutes, 'recovery/replace', 'revoke', 'unlink', 'profile', 'edit',
   'friends', 'friend/add', 'friend/accept', 'friend/remove', 'board', 'history',
   'queue', 'status', 'cancel', 'arena/claim', 'arena/ready', 'arena/start', 'arena/heartbeat',
   'arena/abort', 'arena/result', 'worlds', 'world/join', 'world/leave', 'world/sync', 'world/card'])
@@ -70,25 +71,78 @@ function username(value) {
   return name
 }
 
+async function passwordProof(data) {
+  const salt = field(data.salt, /^[a-f0-9]{32}$/)
+  const key = field(data.proof, /^[a-f0-9]{64}$/)
+  return { salt, verifier: await digest('ek1:' + salt + ':' + key) }
+}
+
+function verifyPassword(existing, auth) {
+  const bytes = new TextEncoder()
+  const valid = crypto.subtle.timingSafeEqual(bytes.encode(existing?.verifier ?? '0'.repeat(64)), bytes.encode(auth.verifier))
+  check(existing && valid && existing.salt === auth.salt, 'credentials', 401)
+}
+
+// 32 equally likely symbols, without 0, 1, I or O. Thirteen symbols carry 65 random bits.
+const codeAlphabet = '23456789abcdefghjklmnpqrstuvwxyz'
+
+function recoveryCode(value) {
+  check(typeof value === 'string' && value.length <= 63, 'code', 400)
+  const code = value.replace(/[ -]/g, '').toLowerCase()
+  // Continue to accept saved codes from the original hex format.
+  check((code.length === 13 && [...code].every(c => codeAlphabet.includes(c))) ||
+    /^[a-f0-9]{32}$/.test(code), 'code', 400)
+  return code
+}
+
+async function newCode() {
+  const code = Array.from(crypto.getRandomValues(new Uint8Array(13)), byte => codeAlphabet[byte & 31]).join('')
+  return { code, codeHash: await digest('ek-recovery:' + code) }
+}
+
 async function identity(req, op, data) {
   if (op === 'account') return {}
+  if (op === 'recovery/lookup' || op === 'recovery/reset') {
+    const lookup = await digest('ek-recovery:' + recoveryCode(data.code))
+    if (op === 'recovery/lookup') return { lookup }
+    return { lookup, ...await passwordProof(data), ...await newCode() }
+  }
   if (op === 'register' || op === 'login') {
     const name = username(data.name)
-    const salt = field(data.salt, /^[a-f0-9]{32}$/)
-    const key = field(data.proof, /^[a-f0-9]{64}$/)
-    const verifier = await digest('ek1:' + salt + ':' + key)
     const device = randomHex(32)
-    return { name, salt, verifier, device, hash: await digest(device) }
+    return { name, device, hash: await digest(device), ...await passwordProof(data),
+      ...(op === 'register' ? await newCode() : {}) }
   }
   const token = field(req.headers.get('Authorization'), /^Bearer [a-f0-9]{64}$/).slice(7)
-  return { hash: await digest(token) }
+  const hash = await digest(token)
+  if (op === 'recovery/replace') return { hash, ...await passwordProof(data), ...await newCode() }
+  return { hash }
+}
+
+function issueCode(db, player, auth) {
+  db.run(`INSERT INTO recovery_codes(player,hash) VALUES(?,?)
+    ON CONFLICT(player) DO UPDATE SET hash=excluded.hash`, player, auth.codeHash)
+  return { code: auth.code }
+}
+
+// Identifying the account grants no session. A cancelled reset leaves the
+// code usable. Recheck it inside the same transaction as every credential change.
+function recover(db, op, auth) {
+  const owner = db.one(`SELECT p.id,p.name,c.salt FROM recovery_codes r
+    JOIN players p ON p.id=r.player JOIN credentials c ON c.player=p.id WHERE r.hash=?`, auth.lookup)
+  check(owner, 'code', 400)
+  if (op === 'recovery/lookup') return { name: owner.name, salt: randomHex(16) }
+  check(auth.salt !== owner.salt)
+  db.run('UPDATE credentials SET salt=?,verifier=? WHERE player=?', auth.salt, auth.verifier, owner.id)
+  db.run('DELETE FROM devices WHERE player=?', owner.id)
+  return { name: owner.name, ...issueCode(db, owner.id, auth) }
 }
 
 function account({ db, now }, op, data, auth) {
   const name = username(data.name)
   const existing = db.one(`SELECT p.id,c.salt,c.verifier FROM players p
     JOIN credentials c ON p.id=c.player WHERE p.name=?`, name)
-  if (op === 'account') return { exists: +!!existing, salt: existing?.salt ?? randomHex(16) }
+  if (op === 'account') return { recovery: 1, exists: +!!existing, salt: existing?.salt ?? randomHex(16) }
   let id
   if (op === 'register') {
     check(!existing, 'taken', 409)
@@ -96,9 +150,7 @@ function account({ db, now }, op, data, auth) {
     db.run('INSERT INTO players(id,name,created) VALUES(?,?,?)', id, name, now)
     db.run('INSERT INTO credentials VALUES(?,?,?)', id, auth.salt, auth.verifier)
   } else {
-    const bytes = new TextEncoder()
-    const valid = crypto.subtle.timingSafeEqual(bytes.encode(existing?.verifier ?? '0'.repeat(64)), bytes.encode(auth.verifier))
-    check(existing && valid && existing.salt === auth.salt, 'credentials', 401)
+    verifyPassword(existing, auth)
     id = existing.id
   }
   const remember = integer(data.remember ?? 0, 1)
@@ -123,13 +175,18 @@ function perform(ctx, op, data, auth) {
   check(!host, 'forbidden', 403)
   db.run('DELETE FROM devices WHERE expires<=?', now)
   if (op === 'account') return account(ctx, op, data, auth)
+  if (auth.lookup) return recover(db, op, auth)
   if (auth.device) {
     const id = account(ctx, op, data, auth)
-    return { ...profile(ctx, id), device: auth.device }
+    const recovery = op === 'register' ? issueCode(db, id, auth) : {}
+    return { ...profile(ctx, id), device: auth.device, ...recovery }
   }
   const player = db.one('SELECT player FROM devices WHERE hash=?', auth.hash)?.player
   check(player, 'unauthorized', 401)
   switch (op) {
+    case 'recovery/replace':
+      verifyPassword(db.one('SELECT salt,verifier FROM credentials WHERE player=?', player), auth)
+      return issueCode(db, player, auth)
     case 'revoke':
       db.run('DELETE FROM devices WHERE player=? AND hash<>?', player, auth.hash)
       return profile(ctx, player)
@@ -172,10 +229,11 @@ export class Service {
       this.limits.clear()
       this.bucket = bucket
     }
-    const key = (['register', 'login', 'account'].includes(op) ? op : 'general') + ':' + ip
+    const bucketName = op.startsWith('recovery/') ? 'recovery' : publicRoutes.has(op) ? op : 'general'
+    const key = bucketName + ':' + ip
     const used = this.limits.get(key) ?? 0
     check(used || this.limits.size < 50000, 'slow', 429)
-    const cap = op === 'register' ? 8 : op === 'login' ? 12 : op === 'account' ? 30 : 360
+    const cap = { register: 8, login: 12, account: 30, recovery: 10 }[bucketName] ?? 360
     check(used < cap, 'slow', 429)
     this.limits.set(key, used + 1)
   }
@@ -189,7 +247,7 @@ export class Service {
       check(url.pathname.startsWith('/v1/') && routes.has(op), 'missing', 404)
       this.rate(request.headers.get('CF-Connecting-IP') ?? 'local', op, this.clock())
       const data = await jsonBody(request)
-      if (!['register', 'login', 'account'].includes(op))
+      if (!publicRoutes.has(op))
         check(/^Bearer [a-f0-9]{64}$/.test(request.headers.get('Authorization')), 'unauthorized', 401)
       const auth = await identity(request, op, data)
       const now = this.clock()

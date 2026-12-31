@@ -1979,6 +1979,37 @@ static void rt_profiles(void)
     rt_done();
 }
 
+/* The printed recovery code must work with or without the group separators.
+ * Use synthetic text only. This scenario never contacts the account service. */
+static void rt_recovery(void)
+{
+    if (netstate_dedicated()) { rt_done(); return; }
+    char raw[33], shown[40], parsed[33];
+    const char alphabet[] = "23456789abcdefghjklmnpqrstuvwxyz";
+    TbBool roundtrip = true;
+    for (int j = 0; j < 32; ++j) {
+        for (int i = 0; i < 13; ++i) raw[i] = alphabet[(i+j)%32];
+        raw[13] = 0;
+        online_format_code(raw,shown);
+        roundtrip = roundtrip && strlen(shown) == 15 && shown[4] == '-' && shown[10] == '-' &&
+            !strpbrk(shown,"abcdefghijklmnopqrstuvwxyz") &&
+            online_parse_code(shown,parsed) && !strcmp(raw,parsed) &&
+            online_parse_code(raw,parsed) && !strcmp(raw,parsed);
+    }
+    rt_check("printed",roundtrip,"all symbols read back correctly in 4-5-4 groups and as plain text");
+    shown[4] = 'F';
+    rt_check("length",!online_parse_code(shown,parsed) && !online_parse_code(raw+1,parsed) && !parsed[0],
+        "reject extra and missing characters before sending");
+    shown[4] = '-';
+    TbBool invalid = true;
+    for (const char *p = "01IO!"; *p; ++p) {
+        shown[5] = *p;
+        invalid = invalid && !online_parse_code(shown,parsed) && !parsed[0];
+    }
+    rt_check("invalid",invalid,"reject ambiguous and invalid characters");
+    rt_done();
+}
+
 /* Read the public card the Social list or match report will actually open.
  * Run only on a client signed into a disposable loopback service. */
 static void rt_online_client(void)
@@ -17434,6 +17465,7 @@ static const struct RtScenario rt_scenarios[] = {
     {"levels", rt_levels_server, NULL, NULL},
     {"names", rt_names_server, rt_names_client, NULL},
     {"profiles", rt_profiles, rt_profiles, NULL},
+    {"recovery", rt_recovery, rt_recovery, NULL},
     {"online", NULL, rt_online_client, NULL},
     {"save", rt_save_server, NULL, NULL},
     {"lights", rt_lights_server, NULL, NULL},

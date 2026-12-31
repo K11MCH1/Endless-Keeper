@@ -27,7 +27,8 @@ static TbBool restored;
 static const char *const routes[OcCalls] = {
     NULL,"login","register","profile","profile","edit","edit",
     "friends","friend/add","friend/accept","friend/remove","board","history","queue","status",
-    "cancel","worlds","world/join","world/leave","revoke","unlink"
+    "cancel","worlds","world/join","world/leave","revoke","unlink",
+    "recovery/lookup","recovery/reset","recovery/replace"
 };
 static const char hex[] = "0123456789abcdef";
 static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -36,7 +37,7 @@ enum { UploadLimit = 68*1024, ReplyLimit = 160*1024 };
 
 static struct {
     int op;
-    char key[65], name[20], password[OnlinePasswordSize];
+    char key[65], name[20], password[OnlinePasswordSize], code[33], salt[33];
     char body[UploadLimit], reply[ReplyLimit];
     size_t bytes;
     TbBool remember, delivered;
@@ -129,7 +130,7 @@ static TbBool post(const char *path)
     request.reply[0] = 0;
     struct curl_slist *headers = curl_slist_append(NULL,"Content-Type: application/json");
     if (!headers) { curl_easy_cleanup(curl); return false; }
-    if (*request.key) {
+    if (*request.key && strcmp(path,"account")) {
         snprintf(header,sizeof(header),"Authorization: Bearer %s",request.key);
         struct curl_slist *auth = curl_slist_append(headers,header);
         online_wipe(header,sizeof(header));
@@ -188,8 +189,27 @@ static TbBool digest_password(const char *salt, char proof[65])
     return true;
 }
 
+static TbBool send_proof(const char *salt)
+{
+    char proof[65] = {0};
+    TbBool ok = digest_password(salt,proof);
+    online_wipe(request.password,sizeof(request.password));
+    if (ok) {
+        if (request.op == OcReset)
+            snprintf(request.body,sizeof(request.body),"{\"code\":\"%s\",\"salt\":\"%s\",\"proof\":\"%s\"}",
+                request.code,salt,proof);
+        else
+            snprintf(request.body,sizeof(request.body),
+                "{\"name\":\"%s\",\"salt\":\"%s\",\"proof\":\"%s\",\"remember\":%d}",
+                request.name,salt,proof,(int)!!request.remember);
+    }
+    online_wipe(proof,sizeof(proof));
+    return ok && post(routes[request.op]);
+}
+
 static TbBool authenticate(void)
 {
+    if (request.op == OcReset) return send_proof(request.salt);
     snprintf(request.body,sizeof(request.body),"{\"name\":\"%s\"}",request.name);
     if (!post("account")) return false;
     VALUE msg = {0};
@@ -204,21 +224,16 @@ static TbBool authenticate(void)
         request.bytes = (size_t)snprintf(request.reply,sizeof(request.reply),"{\"ok\":0,\"error\":\"taken\"}");
         return true;
     }
-    const char *salt = string_at(&msg,"salt");
-    char proof[65] = {0};
-    TbBool ok = digest_password(salt,proof);
-    online_wipe(request.password,sizeof(request.password));
-    if (ok) snprintf(request.body,sizeof(request.body),
-        "{\"name\":\"%s\",\"salt\":\"%s\",\"proof\":\"%s\",\"remember\":%d}",
-        request.name,salt,proof,(int)!!request.remember);
-    online_wipe(proof,sizeof(proof));
+    TbBool ok = send_proof(string_at(&msg,"salt"));
     value_fini(&msg);
-    return ok && post(routes[request.op]);
+    return ok;
 }
 
 static int SDLCALL execute_call(void *unused)
 {
-    request.delivered = request.op == OcRegister || request.op == OcLogin ? authenticate() : post(routes[request.op]);
+    const TbBool password = request.op == OcRegister || request.op == OcLogin ||
+        request.op == OcReset || request.op == OcReplace;
+    request.delivered = password ? authenticate() : post(routes[request.op]);
     online_wipe(request.password,sizeof(request.password));
     online_wipe(request.body,sizeof(request.body));
     online_wipe(request.key,sizeof(request.key));
@@ -239,11 +254,60 @@ static TbBool start_call(int op)
     return false;
 }
 
-TbBool online_auth(TbBool create, const char *name, char *password, TbBool remember)
+static TbBool valid_salt(const char *s)
+{
+    return strlen(s) == 32 && strspn(s,hex) == 32;
+}
+
+static TbBool valid_code(const char *s)
+{
+    /* Existing hex codes stay usable until they are spent or replaced. */
+    return (strlen(s) == 13 && strspn(s,"23456789abcdefghjklmnpqrstuvwxyz") == 13) || valid_salt(s);
+}
+
+void online_format_code(const char code[33], char text[40])
+{
+    const size_t length = strlen(code);
+    int n = 0;
+    for (size_t i = 0; i < length && i < 32; ++i) {
+        if (length == 13 ? (i == 4 || i == 9) : (i && i%4 == 0)) text[n++] = '-';
+        text[n++] = (char)SDL_toupper(code[i]);
+    }
+    text[n] = 0;
+}
+
+TbBool online_parse_code(const char *text, char code[33])
+{
+    size_t n = 0;
+    for (; *text; ++text) {
+        if (*text == ' ' || *text == '-') continue;
+        if (n == 32) { n = 0; break; }
+        code[n++] = (char)SDL_tolower((unsigned char)*text);
+    }
+    code[n] = 0;
+    if (valid_code(code)) return true;
+    online_wipe(code,33);
+    return false;
+}
+
+TbBool online_lookup(const char *code)
+{
+    if (online_busy() || online_has_session()) return false;
+    if (!online_parse_code(code,request.code)) {
+        SDL_strlcpy(online.error,"code",sizeof(online.error));
+        return false;
+    }
+    snprintf(request.body,sizeof(request.body),"{\"code\":\"%s\"}",request.code);
+    return start_call(OcLookup);
+}
+
+TbBool online_auth(int op, const char *name, char *password, TbBool remember)
 {
     const size_t len = strlen(name);
     const char *failure = NULL;
-    if (online_busy() || online_has_session()) failure = "busy";
+    if (online_busy() || (op != OcLogin && op != OcRegister && op != OcReset && op != OcReplace) ||
+        !!online_has_session() != (op == OcReplace)) failure = "busy";
+    else if (op == OcReset && (!valid_code(online.recovery.code) || !valid_salt(online.recovery.salt))) failure = "code";
     else if (len < 3 || len >= sizeof(request.name) || !strchr(names,name[0]) ||
         name[len-1] == ' ' || strspn(name,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 _.-") != len)
         failure = "username";
@@ -252,18 +316,23 @@ TbBool online_auth(TbBool create, const char *name, char *password, TbBool remem
         SDL_strlcpy(request.name,name,sizeof(request.name));
         SDL_strlcpy(request.password,password,sizeof(request.password));
         request.remember = remember;
+        if (op == OcReplace) memcpy(request.key,device,sizeof(device));
+        if (op == OcReset) {
+            memcpy(request.code,online.recovery.code,sizeof(request.code));
+            memcpy(request.salt,online.recovery.salt,sizeof(request.salt));
+        }
     }
     online_wipe(password,strlen(password));
     if (failure) {
         SDL_strlcpy(online.error,failure,sizeof(online.error));
         return false;
     }
-    return start_call(create ? OcRegister : OcLogin);
+    return start_call(op);
 }
 
 TbBool online_call(int op, const char *format, ...)
 {
-    if (op <= OcRegister || op >= OcCalls || online_busy() || !online_has_session()) return false;
+    if (op <= OcRegister || op >= OcLookup || online_busy() || !online_has_session()) return false;
     va_list args;
     va_start(args,format);
     const int n = vsnprintf(request.body,sizeof(request.body),format,args);
@@ -515,9 +584,30 @@ static TbBool apply_reply(const VALUE *msg)
     }
     online.season = number(msg,"season");
     switch (request.op) {
+    case OcLookup: {
+        const char *name = string_at(msg,"name"), *salt = string_at(msg,"salt");
+        if (!valid_salt(salt) || !*name || strlen(name) >= sizeof(online.recovery.name)) return false;
+        memcpy(online.recovery.code,request.code,sizeof(request.code));
+        SDL_strlcpy(online.recovery.salt,salt,sizeof(online.recovery.salt));
+        SDL_strlcpy(online.recovery.name,name,sizeof(online.recovery.name));
+        return true;
+    }
+    case OcReset: case OcReplace: {
+        const char *code = string_at(msg,"code");
+        if (!valid_code(code)) return false;
+        online_wipe(&online.recovery,sizeof(online.recovery));
+        SDL_strlcpy(online.recovery.code,code,sizeof(online.recovery.code));
+        SDL_strlcpy(online.recovery.name,request.name,sizeof(online.recovery.name));
+        return true;
+    }
     case OcRegister: case OcLogin: {
         const char *key = string_at(msg,"device");
         if (strlen(key) != 64 || strspn(key,hex) != 64 || !read_player(msg,&online.me)) return false;
+        const char *code = string_at(msg,"code");
+        if (request.op == OcRegister && valid_code(code)) {
+            SDL_strlcpy(online.recovery.code,code,sizeof(online.recovery.code));
+            SDL_strlcpy(online.recovery.name,online.me.name,sizeof(online.recovery.name));
+        }
         SDL_strlcpy(device,key,sizeof(device));
         restored = true;
         online.save_failed = !online_session_file(origin(),request.remember ? device : NULL,request.remember);

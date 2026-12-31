@@ -30,22 +30,34 @@ Use the top-level configuration for this service. The separate configuration in 
 * Sessions use random bearer credentials. The service stores their digests, allows up to 12 active sessions and expires them after one day or 30 days with **Remember login**. The client only saves a remembered session. It uses Windows user data protection or an owner-only file on Unix. A session belongs to the service origin and save folder. Keep `online-session.dat` out of shared backups.
 * Friends, requests, per-player histories, matchmaking reservations and server-verified results live in the same database. Statistics and cosmetics are visible to signed-in players. Individual histories and session counts are private. Requests are throttled in memory. The application does not store network addresses of players in the account database.
 
-A username is public and fixed. Choose a pseudonym. There is no email registration or password recovery. An offline logout removes the local session. Once connected, **Account → Log out other devices** revokes remaining sessions.
+A username is public and fixed. Choose a pseudonym. No email address is collected. An offline logout removes the local session. Once connected, **Account → Log out other devices** revokes remaining sessions.
+
+### Account recovery
+
+Update the Online Worker before distributing the new client. The existing Durable Object adds the `recovery_codes` table on startup. Keep the existing binding and database. Older accounts can obtain a code from **Account → Recovery code** after signing in and confirming the current password.
+
+Registration returns a 13-character code once. It uses 32 symbols for 65 bits of randomness. The game displays four, five and four characters separated by hyphens. Input ignores case, spaces and hyphens. Previously issued 32-character hexadecimal codes still work until replaced or redeemed. Only its digest and player ID are stored. Never log a code or share the plain-text export. The code is separate from the login proof, public ID and session. **Losing both the code and the password means the account cannot be recovered.**
+
+* `recovery/lookup` accepts a code, reveals the username and supplies a fresh salt. It gives no session. Cancelling here leaves the code usable.
+* `recovery/reset` rechecks the code, updates the password verifier, revokes every login and replaces the code in one transaction. The player then logs in normally.
+* `recovery/replace` requires a live player session and that player's current password proof. The old code immediately expires.
+
+These routes share a per-origin attempt limit. An older game ignores the new registration field. The account check advertises support with `recovery: 1`. An older service can still register players but cannot issue or redeem codes.
 
 ## Trusted game servers
 
 Use Python 3.10 or later, a dedicated game installation for each active slot, a private directory outside that installation and the repository, and a reachable UDP endpoint. On Windows use the 32-bit executable for headless software rendering. Use a supported Linux build on Linux. The supervisor disables port forwarding and public hub discovery. Provision networking separately.
 
-Choose a unique slot ID, display name, public DNS name or IPv4 address, UDP port and game build. The build is `ek1-` followed by the engine's release number. The examples use release 44 and illustrative paths. Replace them with real installation paths, the operator's endpoints and the correct Worker origin. Never use a personal game installation or a personal save directory.
+Choose a unique slot ID, display name, public DNS name or IPv4 address, UDP port and game build. The build is `ek1-` followed by the engine's release number. The examples use release 44.1 and illustrative paths. Replace them with real installation paths, the operator's endpoints and the correct Worker origin. Never use a personal game installation or a personal save directory.
 
 ```sh
 python3 host/host.py init /srv/ek-private/arena.json \
   --kind arena --id arena1 --name "Arena One" --game /srv/ek-arena/keeperfx \
-  --host arena.example.org --port 5601 --build ek1-44 \
+  --host arena.example.org --port 5601 --build ek1-44.1 \
   --url https://endless-keeper-online.endless-keeper.workers.dev
 python3 host/host.py init /srv/ek-private/world.json \
   --kind world --id world1 --name "The Depths" --game /srv/ek-world/keeperfx \
-  --host world.example.org --port 5602 --build ek1-44 --seed 73041926 \
+  --host world.example.org --port 5602 --build ek1-44.1 --seed 73041926 \
   --url https://endless-keeper-online.endless-keeper.workers.dev
 ```
 

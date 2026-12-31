@@ -12,7 +12,8 @@ extern "C" {
 enum OnlineCall {
     OcNone, OcLogin, OcRegister, OcProfile, OcInspect, OcPicture, OcEquip,
     OcFriends, OcAdd, OcAccept, OcRemove, OcBoard, OcHistory, OcQueue, OcStatus,
-    OcCancel, OcWorlds, OcJoin, OcLeave, OcRevoke, OcLogout, OcCalls
+    OcCancel, OcWorlds, OcJoin, OcLeave, OcRevoke, OcLogout,
+    OcLookup, OcReset, OcReplace, OcCalls
 };
 enum OnlinePhase { OpIdle, OpQueued, OpLoading, OpReady, OpPlaying, OpWaiting };
 enum OnlineRelation { OrNone, OrSelf, OrIncoming, OrSent, OrFriends };
@@ -31,7 +32,11 @@ struct OnlineRow {
     int position, tier, level, delta, relation, free, mine;
     uint64_t score, ended, seconds, day, keepers, heroes, xp;
 };
+struct OnlineRecovery {
+    char code[33], salt[33], name[20];
+};
 struct OnlineData {
+    struct OnlineRecovery recovery;
     struct OnlinePlayer me, viewed, opponent;
     int season, phase, waited, count, servers;
     TbBool more, ranked, save_failed, joined;
@@ -45,7 +50,10 @@ extern struct OnlineData online;
 TbBool online_has_session(void);
 TbBool online_busy(void);
 TbBool online_loopback(void);
-TbBool online_auth(TbBool create, const char *name, char *password, TbBool remember);
+void online_format_code(const char code[33], char text[40]);
+TbBool online_parse_code(const char *text, char code[33]);
+TbBool online_lookup(const char *code);
+TbBool online_auth(int op, const char *name, char *password, TbBool remember);
 TbBool online_call(int operation, const char *format, ...);
 TbBool online_picture(TbBool clear);
 TbBool online_public_card(const char *data, size_t len, const char *id, struct PlayerCard *dest);
@@ -53,6 +61,7 @@ int online_poll(void);
 void online_wipe(void *data, size_t length);
 void online_shutdown(void);
 void online_forget(void);
+TbBool online_save_recovery(const char *path, const char *text);
 TbBool online_session_file(const char *origin, char *token, TbBool save);
 
 #ifdef __cplusplus

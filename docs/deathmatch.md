@@ -101,7 +101,15 @@ On the first visit to a new save folder, choose **Register** to create an Online
 * Click the portrait at the top left of the main menu, then **Online → Register** on the profile overview.
 * Choose **Multiplayer → Online → Register**.
 
-Pick a public username and a password. Names are unique regardless of case. Use 3–19 characters, starting with an English letter or digit. The rest can also include spaces, dots, underscores and hyphens. End with a character other than a space. Use at least eight characters for the password. No email address, real name or other contact details are requested. Keep the password safe. This version has no password recovery.
+Pick a public username and a password. Names are unique regardless of case. Use 3–19 characters, starting with an English letter or digit. The rest can also include spaces, dots, underscores and hyphens. End with a character other than a space. Use at least eight characters for the password. Type it again in **Confirm password**. If the entries differ, check the first password and retype the confirmation. No email address, real name or other contact details are requested. Keep the password safe.
+
+After registration, the game shows a **one-use recovery code** with 13 characters in groups of four, five and four. Click the code to highlight it, then press **Ctrl+C**. You can also right-click the code and choose **Copy**, or use the **Copy** button. Paste it somewhere private. When entering it in the game, capitalization, spaces and hyphens are optional.
+
+Choose **Save recovery file** to save your username and code together in a plain text file, or write them down. Keep the code private. Anyone with it can reset your password. **If you lose both your password and this code, you cannot recover your account.**
+
+* Already registered or lost your code? Open **Online → Account → Recovery code**. Enter your current password and choose **Create new code**. Your old code stops working.
+* Forgot your username or password? Select **Forgot username or password?** on the login screen. Enter your code to see your username. If that is all you need, choose **Back**. The code still works.
+* To set a new password, enter it twice and choose **Reset password**. This signs you out on every device and replaces the old code. Save the new code under a new filename. Choose **Done** and log in with your new password. You keep your profile and progress.
 
 **Remember login** starts unchecked. Check it on a private device for up to 30 days of access. Otherwise closing the game clears the local login. **Account** lets you log out, sign out other devices or share your cropped portrait. Choosing **Use my local portrait** shares the thumbnail, including animation. **Reset portrait** restores the Online creature portrait. Your original image stays on the device.
 

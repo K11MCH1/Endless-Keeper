@@ -1,7 +1,8 @@
 import { randomHex } from '../src/rules.mjs'
 
 export async function register(post, name) {
-  const { exists, salt } = await post('account', null, { name })
+  const { exists, salt, recovery } = await post('account', null, { name })
+  expect(recovery === 1, 'account recovery available')
   expect(!exists && salt.length === 32, 'unused name with unique salt')
   const proof = randomHex(32)
   const result = await post('register', null, { name, salt, proof })
@@ -47,6 +48,16 @@ export async function smoke(fetch) {
   await post('register', null, login, 409)
   await post('login', null, { ...login, proof: randomHex(32) }, 401)
   const second = await post('login', null, login)
+  expect(!second.code && !p.code && !!a.code, 'code appears only when issued')
+  const { name, salt } = await post('recovery/lookup', null, { code: b.code })
+  expect(name === b.name && salt !== b.salt, 'find username')
+  const proof = randomHex(32)
+  const reset = await post('recovery/reset', null, { code: b.code, proof, salt })
+  expect(reset.code && reset.code !== b.code && !reset.device, 'new code without login')
+  await post('recovery/lookup', null, { code: b.code }, 400)
+  await post('profile', b.device, {}, 401)
+  const recovered = await post('login', null, { name, proof, salt })
+  expect(recovered.id === b.id, 'same profile after reset')
   expect(second.id === a.id && second.devices === 2 && second.xp === 0, 'same account')
   await post('revoke', second.device)
   await post('profile', a.device, {}, 401)

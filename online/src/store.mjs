@@ -15,6 +15,9 @@ export class Store {
       CREATE TABLE IF NOT EXISTS credentials (
         player TEXT PRIMARY KEY, salt TEXT NOT NULL, verifier TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS recovery_codes (
+        player TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE
+      );
       CREATE TABLE IF NOT EXISTS devices (
         hash TEXT PRIMARY KEY, player TEXT NOT NULL, expires INTEGER NOT NULL
       );

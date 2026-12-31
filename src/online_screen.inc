@@ -4,25 +4,46 @@
  */
 enum LeaguePage {
     OlWelcome, OlLogin, OlRegister, OlHome, OlPlay, OlBoard, OlFriends, OlRewards,
-    OlHistory, OlView, OlQueue, OlAccount
+    OlHistory, OlView, OlQueue, OlAccount, OlLookup, OlReset, OlReplace, OlIssued
 };
 enum LeagueButton {
-    ObSkip = 30, ObRegister, ObLogin, ObName, ObPassword, ObRemember, ObSubmit,
+    ObSkip = 30, ObRegister, ObLogin, ObName, ObPassword, ObRemember, ObSubmit, ObConfirm,
     ObHome = 40, ObPlay, ObBoard, ObFriends, ObRewards, ObAccount,
     ObSeason, ObOlder, ObNewer, ObWorldHistory = 38, ObMatchHistory,
     ObRanked = 50, ObCasual, ObRefresh, ObRejoin, ObCancel, ObFilter,
     ObFind, ObAdd, ObAccept, ObRemove,
     ObMetric = 60, ObFrame = 65, ObTitle, ObPublish, ObClear, ObRevoke, ObLogout,
-    ObRow = 72
+    ObRow = 72, ObForgot = 78, ObCode, ObReplace, ObSave, ObDone,
+    ObSelectCode, ObCopy, ObMenuCopy
 };
 static struct {
     int page, parent, focus, metric, offset, season;
-    TbBool remember, friends, worlds, joining, cancel, from_profile;
+    TbBool remember, friends, worlds, joining, cancel, from_profile, saved;
+    TbBool selected, copied, copy_menu;
+    float copy_x;
     uint64_t poll, started;
-    char username[20], password[OnlinePasswordSize], search[20], world[33];
+    char username[20], password[OnlinePasswordSize], confirm[OnlinePasswordSize], code[64], search[20], world[33];
 } ol;
 static const char *const ol_metrics[] = {"rating","day","keepers","heroes","xp"};
 static const char *const ol_labels[] = {"Deathmatch","Highest day","Keepers defeated","Heroes killed","Player EXP"};
+
+static struct {
+    SDL_AtomicInt state;
+    char *path;
+    TbBool abandoned;
+} ol_export;
+static void ol_save_dialog(void);
+static void ol_save_poll(void);
+
+static TbBool ol_is_form(void)
+{
+    return ol.page <= OlRegister || ol.page >= OlLookup;
+}
+
+static TbBool ol_confirming(void)
+{
+    return ol.page == OlRegister || ol.page == OlReset;
+}
 
 static void ol_focus(int next)
 {
@@ -42,14 +63,25 @@ static void ol_focus(int next)
 static void ol_close(void)
 {
     ol_focus(0);
+    ol_export.abandoned = true;
+    online_wipe(&online.recovery,sizeof(online.recovery));
     online_wipe(&ol,sizeof(ol));
     pp.online = false;
+}
+
+static void ol_clear_passwords(void)
+{
+    online_wipe(ol.password,sizeof(ol.password));
+    online_wipe(ol.confirm,sizeof(ol.confirm));
 }
 
 static void ol_page(int page)
 {
     ol_focus(0);
-    online_wipe(ol.password,sizeof(ol.password));
+    ol_clear_passwords();
+    online_wipe(ol.code,sizeof(ol.code));
+    if (page != OlReset && page != OlIssued) online_wipe(&online.recovery,sizeof(online.recovery));
+    ol.saved = ol.selected = ol.copied = ol.copy_menu = false;
     ol.page = page;
     memset(pp.hit,0,sizeof(pp.hit));
     ++pp.serial;
@@ -63,6 +95,14 @@ static void ol_form(TbBool create)
     ol_page(create ? OlRegister : OlLogin);
 #ifndef KFX_ANDROID
     ol_focus(*ol.username ? ObPassword : ObName);
+#endif
+}
+
+static void ol_prompt(int page)
+{
+    ol_page(page);
+#ifndef KFX_ANDROID
+    ol_focus(page == OlLookup ? ObCode : ObPassword);
 #endif
 }
 
@@ -176,7 +216,11 @@ static void ol_done(int op)
             op,*online.error ? online.error : "ok",online.phase,online.count,online.me.level,online.me.rating,
             online.me.card.frames,online.me.card.worlds.count,online.me.card.matches.count,online.me.placements);
     if (*online.error) {
-        if (op == OcLogin || op == OcRegister) {
+        if (op == OcLookup || (op == OcReset && !strcmp(online.error,"code"))) {
+            ol_prompt(OlLookup);
+        } else if (op == OcReset || (op == OcReplace && online_has_session())) {
+            ol_prompt(op == OcReset ? OlReset : OlReplace);
+        } else if (op == OcLogin || op == OcRegister) {
 #ifndef KFX_ANDROID
             ol_focus(!strcmp(online.error,"taken") || !strcmp(online.error,"username") ? ObName : ObPassword);
 #endif
@@ -192,7 +236,14 @@ static void ol_done(int op)
     switch (op) {
     case OcLogin: case OcRegister:
         ol.season = -1;
-        ol_page(OlHome);
+        ol_page(op == OcRegister && *online.recovery.code ? OlIssued : OlHome);
+        break;
+    case OcLookup:
+        SDL_strlcpy(ol.username,online.recovery.name,sizeof(ol.username));
+        ol_prompt(OlReset);
+        break;
+    case OcReset: case OcReplace:
+        ol_page(OlIssued);
         break;
     case OcLogout:
         ol.remember = false;
@@ -246,7 +297,11 @@ static void ol_back(void)
     }
     if (online_busy()) return;
     online.error[0] = 0;
-    if (ol.page == OlView || ol.page == OlHistory || ol.page == OlAccount) {
+    if (ol.page == OlLookup || ol.page == OlReset) {
+        ol_form(false);
+    } else if (ol.page == OlReplace) {
+        ol_page(OlAccount);
+    } else if (ol.page == OlView || ol.page == OlHistory || ol.page == OlAccount) {
         int page = ol.page == OlView ? ol.parent : OlHome;
         if (ol.page != OlView) ol.offset = 0;
         ol_page(page);
@@ -266,11 +321,67 @@ static int ol_reward_next(int value)
     return value;
 }
 
+/* Select the issued code as a single read-only value. No text input or
+ * keyboard is needed, and the masked entry fields keep EditSecret. */
+static int ol_issued_input(int x, int y)
+{
+    if (SDL_GetAtomicInt(&ol_export.state) != PickIdle) return 0;
+    const int hit = pp_hit(x,y);
+    if (right_button_clicked && hit == ObSelectCode) {
+        ol.copy_x = (x-pp.x)/pp.u;
+        ol.copy_menu = ol.selected = true;
+        ++pp.serial;
+        return 0;
+    }
+    if (lbKeyOn[KC_ESCAPE] || right_button_clicked) return PrBack;
+    if (left_button_clicked) {
+        if (ol.copy_menu && hit != ObMenuCopy) return PrBack;
+        return hit ? hit : PrBack;
+    }
+    if ((key_modifiers & KMod_CONTROL) || lbKeyOn[KC_LCONTROL] || lbKeyOn[KC_RCONTROL]) {
+        if (lbKeyOn[KC_A] || lbInkey == KC_A) {
+            clear_key_pressed(KC_A);
+            return ObSelectCode;
+        }
+        if (ol.selected && (lbKeyOn[KC_C] || lbInkey == KC_C)) {
+            clear_key_pressed(KC_C);
+            return ObCopy;
+        }
+    }
+    return 0;
+}
+
 static void ol_act(int id)
 {
     /* An outage must not trap the user on a refresh loop. Back dismisses
      * an error without making another request, even with a saved login. */
-    if (id == PrBack && *online.error && ol.page > OlHome && online.me.id[0]) {
+    if (ol.page == OlIssued) {
+        /* An accidental Escape or double Enter must not discard a one-time code. */
+        if (SDL_GetAtomicInt(&ol_export.state) != PickIdle) return;
+        const TbBool menu = ol.copy_menu;
+        ol.copy_menu = false;
+        ++pp.serial;
+        if (id == PrBack) {
+            if (!menu) ol.selected = false;
+            return;
+        }
+        online.error[0] = 0;
+        if (id == ObSelectCode) ol.selected = true;
+        else if (id == ObCopy || (menu && id == ObMenuCopy)) {
+            char text[40];
+            online_format_code(online.recovery.code,text);
+            ol.selected = true;
+            ol.copied = SDL_SetClipboardText(text);
+            online_wipe(text,sizeof(text));
+            if (!ol.copied) SDL_strlcpy(online.error,"clipboard",sizeof(online.error));
+        } else if (id == ObSave) ol_save_dialog();
+        else if (id == ObDone) {
+            if (online_has_session()) ol_page(OlHome);
+            else ol_form(false);
+        }
+        return;
+    }
+    if (id == PrBack && *online.error && !ol_is_form() && ol.page > OlHome && online.me.id[0]) {
         online.error[0] = 0;
         if (ol.page == OlFriends) ++pp.serial;
         else {
@@ -284,17 +395,30 @@ static void ol_act(int id)
     if (online_busy()) return;
     online.error[0] = 0;
     ++pp.serial;
-    if (id == ObName || id == ObPassword) { ol_focus(id); return; }
+    if (id == ObName || id == ObPassword || id == ObConfirm || id == ObCode) { ol_focus(id); return; }
     ol_focus(0);
     if (id == ObLogin || id == ObRegister) ol_form(id == ObRegister);
     else if (id == ObRemember) ol.remember = !ol.remember;
-    else if (id == ObSubmit) {
-        if (!online_auth(ol.page == OlRegister,ol.username,ol.password,ol.remember)) {
+    else if (id == ObForgot) ol_prompt(OlLookup);
+    else if (id == ObReplace) ol_prompt(OlReplace);
+    else if (id == ObSubmit && ol.page == OlLookup) {
+        if (!online_lookup(ol.code)) ol_focus(ObCode);
+        online_wipe(ol.code,sizeof(ol.code));
+    } else if (id == ObSubmit) {
+        if (ol_confirming() && strcmp(ol.password,ol.confirm)) {
+            online_wipe(ol.confirm,sizeof(ol.confirm));
+            SDL_strlcpy(online.error,"mismatch",sizeof(online.error));
+            ol_focus(*ol.password ? ObConfirm : ObPassword);
+            return;
+        }
+        const int op = ol.page == OlRegister ? OcRegister : ol.page == OlReset ? OcReset :
+            ol.page == OlReplace ? OcReplace : OcLogin;
+        if (!online_auth(op,op == OcReplace ? online.me.name : ol.username,ol.password,ol.remember)) {
 #ifndef KFX_ANDROID
             ol_focus(!strcmp(online.error,"username") ? ObName : ObPassword);
 #endif
         }
-        online_wipe(ol.password,sizeof(ol.password));
+        ol_clear_passwords();
     } else if (id >= ObHome && id <= ObRewards) {
         ol.offset = 0;
         ol.joining = false;
@@ -375,42 +499,97 @@ static void ol_act(int id)
  * disposable password never appears in environment variables, arguments or logs. */
 static void ol_click(int action)
 {
-    if (action == 90 && online_loopback() && getenv("KFX_ONLINE_TEST")) {
+    if (action >= 90 && action <= 93 && online_loopback() && getenv("KFX_ONLINE_TEST")) {
         static char temporary[33];
-        if (!temporary[0]) {
+        if (action == 93) {
+            static char saved[40];
+            if (ol.page == OlIssued) online_format_code(online.recovery.code,saved);
+            if (ol.page == OlLookup) SDL_strlcpy(ol.code,saved,sizeof(ol.code));
+            ++pp.serial;
+            return;
+        }
+        if (!temporary[0] || (action == 90 && ol.page == OlReset)) {
             uint8_t random[32];
             netsec_random(random,sizeof(random));
             for (int i = 0; i < 32; ++i) temporary[i] = 'a'+random[i]%26;
             online_wipe(random,sizeof(random));
         }
         const char *user = getenv("KFX_ONLINE_TEST");
-        if (ol.page == OlFriends) SDL_strlcpy(ol.search,user,sizeof(ol.search));
-        else if (ol.page == OlLogin || ol.page == OlRegister) {
-            SDL_strlcpy(ol.username,user,sizeof(ol.username));
+        if (action == 90 && ol.page == OlFriends) SDL_strlcpy(ol.search,user,sizeof(ol.search));
+        if (action == 90 && (ol.page == OlLogin || ol.page == OlRegister || ol.page == OlReset || ol.page == OlReplace)) {
+            if (ol.page == OlLogin || ol.page == OlRegister) SDL_strlcpy(ol.username,user,sizeof(ol.username));
             SDL_strlcpy(ol.password,temporary,sizeof(ol.password));
+        }
+        if (ol_confirming()) {
+            SDL_strlcpy(ol.confirm,temporary,sizeof(ol.confirm));
+            if (action == 91) ol.confirm[0] = 'X';
         }
         ++pp.serial;
         return;
     }
     if (action < 1 || action >= PrActions) return;
+    /* Scripted copies are restricted to the dummy driver's private clipboard. */
+    const TbBool copying = action == ObCopy || action == ObMenuCopy || action == 94;
+    if (copying || action == 95) {
+        const char *driver = SDL_GetCurrentVideoDriver();
+        if (ol.page != OlIssued || !getenv("KFX_ONLINE_TEST") || !online_loopback()) return;
+        if (copying && (!driver || strcmp(driver,"dummy"))) return;
+        const struct GmR code = pp.hit[ObSelectCode];
+        if (action == 95) {
+            right_button_clicked = 1;
+            ol_issued_input((code.x0+code.x1)*.5f,(code.y0+code.y1)*.5f);
+            right_button_clicked = 0;
+            return;
+        }
+        SDL_SetClipboardText("");
+        if (action == 94) {
+            keyboardControl(KActn_KEYDOWN,KC_LCONTROL,KMod_CONTROL,0);
+            keyboardControl(KActn_KEYDOWN,KC_C,KMod_CONTROL,0);
+            int id = ol_issued_input(0,0);
+            keyboardControl(KActn_KEYUP,KC_C,KMod_NONE,0);
+            keyboardControl(KActn_KEYUP,KC_LCONTROL,KMod_NONE,0);
+            if (id != ObCopy) return;
+            action = id;
+        }
+    }
     const struct GmR r = pp.hit[action];
     int hit = pp_hit((r.x0+r.x1)*.5f,(r.y0+r.y1)*.5f);
     SYNCLOG("Online test: page %d, action %d hit %d, busy %d",ol.page,action,hit,online_busy());
     if (hit == action) ol_act(action);
+    if (copying) {
+        char formatted[40];
+        online_format_code(online.recovery.code,formatted);
+        char *copied = SDL_GetClipboardText();
+        SYNCLOG("Online test: issued code clipboard match %d",copied && !strcmp(copied,formatted));
+        if (copied) online_wipe(copied,strlen(copied));
+        SDL_free(copied);
+        online_wipe(formatted,sizeof(formatted));
+    }
 }
 
 static int ol_typing(void)
 {
     if (!ol.focus) return 0;
-    char *field = ol.focus == ObPassword ? ol.password : ol.page == OlFriends ? ol.search : ol.username;
-    size_t size = ol.focus == ObPassword ? sizeof(ol.password) : sizeof(ol.username);
-    if (ui_edit_input(field,size,ol.focus == ObPassword ? EditSecret : EditText)) {
+    const TbBool secret = ol.focus != ObName;
+    char *field = ol.focus == ObCode ? ol.code : ol.focus == ObConfirm ? ol.confirm :
+        ol.focus == ObPassword ? ol.password : ol.page == OlFriends ? ol.search : ol.username;
+    const size_t size = ol.focus == ObCode ? sizeof(ol.code) : secret ? OnlinePasswordSize : sizeof(ol.username);
+    if (ui_edit_input(field,size,secret ? EditSecret : EditText)) {
         ++pp.serial;
         return 0;
     }
     if (lbKeyOn[KC_TAB] && ol.page != OlFriends) {
         clear_key_pressed(KC_TAB);
-        ol_focus(ol.focus == ObPassword ? ObName : ObPassword);
+        if (ol.page == OlReplace || ol.page == OlLookup) return 0;
+        const int fields[] = {ObName,ObPassword,ObConfirm};
+        const int first = ol.page == OlReset ? 1 : 0;
+        const int count = ol.page == OlRegister ? 3 : 2;
+        const int step = (key_modifiers & KMod_SHIFT) ? count-1 : 1;
+        for (int i = 0; i < count; ++i) {
+            if (fields[first+i] != ol.focus) continue;
+            ol_focus(fields[first+(i+step)%count]);
+            break;
+        }
         return 0;
     }
     int action = gm_text_typing(field,size);
@@ -419,6 +598,7 @@ static int ol_typing(void)
     else if (action == 1) {
         if (ol.page == OlFriends) return ObFind;
         if (ol.focus == ObName) ol_focus(ObPassword);
+        else if (ol.focus == ObPassword && ol_confirming()) ol_focus(ObConfirm);
         else return ObSubmit;
     }
     return 0;
@@ -426,6 +606,7 @@ static int ol_typing(void)
 
 static void ol_input(void)
 {
+    ol_save_poll();
     const int op = online_poll();
     if (op) ol_done(op);
     if (!pp.open || !pp.online) return;
@@ -433,12 +614,14 @@ static void ol_input(void)
     int id = 0;
     const TbBool editing = ol.focus != 0;
     if (editing) id = ol_typing();
-    if (!editing && (lbKeyOn[KC_ESCAPE] || right_button_clicked)) id = PrBack;
+    if (*ol.confirm && !strcmp(online.error,"mismatch")) online.error[0] = 0;
+    if (ol.page == OlIssued) id = ol_issued_input(GetMouseX(),GetMouseY());
+    else if (!editing && (lbKeyOn[KC_ESCAPE] || right_button_clicked)) id = PrBack;
     else if (left_button_clicked) {
         id = pp_hit(GetMouseX(),GetMouseY());
         if (!id) ol_focus(0);
     } else if (!editing && (lbKeyOn[KC_RETURN] || lbKeyOn[KC_NUMPADENTER]))
-        id = ol.page == OlWelcome ? ObSkip : ol.page == OlLogin || ol.page == OlRegister ? ObSubmit : 0;
+        id = ol.page == OlWelcome ? ObSkip : ol_is_form() && ol.page != OlIssued ? ObSubmit : 0;
     else if (!editing && wheel_scrolled_down) id = PrNext;
     else if (!editing && wheel_scrolled_up) id = PrPrev;
     left_button_clicked = left_button_released = right_button_clicked = right_button_released = 0;
@@ -456,6 +639,10 @@ static const char *ol_notice(void)
     if (!*e) return online.save_failed ? world_text("Could not save login") : "";
     if (!strcmp(e,"username")) return world_text("Use 3-19 characters. Start with a letter or number.");
     if (!strcmp(e,"password")) return world_text("Use at least 8 characters.");
+    if (!strcmp(e,"code")) return world_text("Invalid or used recovery code");
+    if (!strcmp(e,"clipboard")) return world_text("Copy failed");
+    if (!strcmp(e,"savecode")) return world_text("Could not save. Choose a new file.");
+    if (!strcmp(e,"mismatch")) return world_text("Passwords do not match");
     if (!strcmp(e,"credentials")) return world_text("Incorrect username or password");
     if (!strcmp(e,"taken")) return world_text("Username already taken");
     if (!strcmp(e,"unauthorized")) return world_text("Please log in again");
@@ -486,8 +673,8 @@ static void ol_field(struct UiCanvas *c, int id, float x, float y, float w, cons
     }
     const TbBool blink = focus && (SDL_GetTicks()/530)%2 == 0;
     char text[64];
-    if (id == ObPassword) {
-        size_t n = min(28,SDL_utf8strlen(value));
+    if (id == ObPassword || id == ObConfirm || id == ObCode) {
+        size_t n = min(id == ObCode ? 39 : 28,SDL_utf8strlen(value));
         memset(text,'*',n);
         text[n] = 0;
     } else SDL_strlcpy(text,value,sizeof(text));
@@ -502,7 +689,8 @@ static void ol_tick_box(struct UiCanvas *c, float x, float y)
     const float l = (x+PrSidebar)*u, t = (y+6)*u;
     const TbBool hot = pp.hot == ObRemember;
     const int ink = hot || ol.remember ? CgI_Hot : CgI_Gold;
-    pp_rect(ObRemember,x,y,366,36);
+    const float width = ol.page == OlLogin ? 250 : 366;
+    pp_rect(ObRemember,x,y,width,36);
     if (c) {
         ui_fill_rrect(c,l,t,l+24*u,t+24*u,4*u,UIC(35,14,6,255),UIC(12,7,3,255),false);
         ui_stroke_rrect(c,l,t,l+24*u,t+24*u,4*u,fmaxf(1,1.5f*u),hot ? UM_GOLD_HI : UM_GOLD);
@@ -517,18 +705,23 @@ static void ol_tick_box(struct UiCanvas *c, float x, float y)
         LbDrawBox(pp.x+l+2,pp.y+t+2,24*u-4,24*u-4,cg_rgb(18,5,3));
         if (ol.remember) pp_text(c,x,y,24,36,1,18,CgI_Hot,"X");
     }
-    pp_text(c,x+35,y,318,36,0,17,ink,world_text("Remember login"));
+    pp_text(c,x+35,y,width-43,36,0,17,ink,world_text("Remember login"));
 }
 
-enum { OlFormWidth = 684, OlFormHeight = 394 };
+enum { OlFormWidth = 684, OlFormHeight = 394, OlFieldStep = 56 };
+
+#include "online_recovery.inc"
 
 static void ol_form_paint(struct UiCanvas *c)
 {
     const float x = -PrSidebar, w = OlFormWidth;
     const TbBool create = ol.page == OlRegister;
     const TbBool welcome = ol.page == OlWelcome;
-    pp_text(c,x+28,24,w-56,48,1,29,CgI_Gold,world_text(welcome ? "Welcome to Endless Keeper" :
-        create ? "Register" : "Log in"));
+    const TbBool reset = ol.page == OlReset;
+    const char *title = welcome ? "Welcome to Endless Keeper" : create ? "Register" :
+        reset ? "Reset password" : ol.page == OlLogin ? "Log in" :
+        ol.page == OlIssued ? "One-use recovery code" : "Recovery code";
+    pp_text(c,x+28,24,w-56,48,1,29,CgI_Gold,world_text(title));
     if (c) {
         const float u = pp.u;
         ui_line_fade(c,62*u,85*u,(w-62)*u,1.2f*u,UM_DIM);
@@ -547,17 +740,37 @@ static void ol_form_paint(struct UiCanvas *c)
         pp_button(c,ObRegister,x+354,313,242,49,world_text("Register"),true);
         return;
     }
-    pp_text(c,x+42,109,156,44,0,18,CgI_Gold,world_text("Username"));
-    pp_text(c,x+42,165,156,44,0,18,CgI_Gold,world_text("Password"));
-    ol_field(c,ObName,x+206,109,434,"Username",ol.username);
-    ol_field(c,ObPassword,x+206,165,434,"Use at least 8 characters.",ol.password);
-    ol_tick_box(c,x+206,219);
+    if (ol.page == OlIssued) { ol_issued(c); return; }
+    if (ol.page == OlLookup || ol.page == OlReplace) { ol_recovery_prompt(c); return; }
+    const float left = ol_confirming() ? 252 : 206;
+    const float extra = ol_confirming() ? OlFieldStep : 0;
+    pp_text(c,x+42,109,left-54,44,0,18,CgI_Gold,world_text("Username"));
+    pp_text(c,x+42,165,left-54,44,0,18,CgI_Gold,world_text(reset ? "New password" : "Password"));
+    if (reset) pp_text(c,x+left+14,109,610-left,44,0,21,CgI_Hot,ol.username);
+    else ol_field(c,ObName,x+left,109,640-left,"Username",ol.username);
+    ol_field(c,ObPassword,x+left,165,640-left,"Use at least 8 characters.",ol.password);
+    if (ol_confirming()) {
+        pp_text(c,x+42,165+extra,left-54,44,0,18,CgI_Gold,world_text("Confirm password"));
+        ol_field(c,ObConfirm,x+left,165+extra,640-left,"Re-enter your password",ol.confirm);
+    }
+    if (reset) {
+        pp_text(c,x+42,219+extra,w-84,36,1,17,CgI_Gold,world_text("This signs you out on all devices."));
+    } else if (create) ol_tick_box(c,x+left,219+extra);
+    else {
+        ol_tick_box(c,x+42,223);
+        pp_button(c,ObForgot,x+297,219,343,42,world_text("Forgot username or password?"),false);
+    }
     const char *notice = online_busy() ? world_text("Loading...") : ol_notice();
     if (!*notice && create) notice = world_text("No personal information is requested.");
-    pp_text(c,x+40,261,w-80,38,1,17,*online.error ? CgI_Ember : CgI_Dim,notice);
-    pp_button(c,PrBack,x+42,313,163,48,world_text("Back"),false);
-    pp_button(c,create ? ObLogin : ObRegister,x+217,313,195,48,world_text(create ? "Log in" : "Register"),false);
-    pp_button(c,ObSubmit,x+424,313,216,48,world_text(create ? "Register" : "Log in"),true);
+    pp_text(c,x+40,261+extra,w-80,38,1,17,*online.error ? CgI_Ember : CgI_Dim,notice);
+    if (reset) {
+        pp_button(c,PrBack,x+42,313+extra,215,48,world_text("Back"),false);
+        pp_button(c,ObSubmit,x+270,313+extra,370,48,world_text("Reset password"),true);
+        return;
+    }
+    pp_button(c,PrBack,x+42,313+extra,163,48,world_text("Back"),false);
+    pp_button(c,create ? ObLogin : ObRegister,x+217,313+extra,195,48,world_text(create ? "Log in" : "Register"),false);
+    pp_button(c,ObSubmit,x+424,313+extra,216,48,world_text(create ? "Register" : "Log in"),true);
 }
 
 static const char *ol_rank(int tier)
@@ -717,7 +930,8 @@ static void ol_account(struct UiCanvas *c)
     pp_text(c,420,168,338,41,0,17,CgI_Bright,world_text("Only your cropped portrait is shared."));
     pp_button(c,ObPublish,412,219,354,42,world_text("Use my local portrait"),true);
     if (me->shared) pp_button(c,ObClear,412,268,354,41,world_text("Reset portrait"),false);
-    if (me->devices > 1) pp_button(c,ObRevoke,32,334,354,44,world_text("Log out other devices"),false);
+    pp_button(c,ObReplace,32,334,354,44,world_text("Recovery code"),false);
+    if (me->devices > 1) pp_button(c,ObRevoke,32,389,354,44,world_text("Log out other devices"),false);
     pp_button(c,ObLogout,412,334,354,44,world_text("Log out"),false);
 }
 
@@ -842,7 +1056,7 @@ static void ol_list(struct UiCanvas *c)
 static void ol_paint(struct UiCanvas *c)
 {
     memset(pp.hit,0,sizeof(pp.hit));
-    if (ol.page <= OlRegister) { ol_form_paint(c); return; }
+    if (ol_is_form()) { ol_form_paint(c); return; }
     const struct OnlinePlayer *p = ol.page == OlView ? &online.viewed : &online.me;
     ol_sidebar(c,p);
     if (ol.page == OlQueue) {
@@ -880,9 +1094,10 @@ static void ol_paint(struct UiCanvas *c)
 
 static void ol_draw(void)
 {
-    const TbBool form = ol.page <= OlRegister;
+    const TbBool form = ol_is_form();
     const int w = max(1,ui_safe_right_edge()-ui_safe_left), h = max(1,ui_safe_bottom_edge()-ui_safe_top);
-    const int pw = form ? OlFormWidth : PrWidth, ph = form ? OlFormHeight : PrHeight;
+    const int pw = form ? OlFormWidth : PrWidth;
+    const int ph = form ? OlFormHeight + (ol_confirming() || ol.page == OlIssued ? OlFieldStep : 0) : PrHeight;
     const float fit = fminf(w/(pw+18.f),h/(ph+18.f));
     const float base = fminf(w/(PrWidth+18.f),h/(PrHeight+18.f));
     const float scale = ui_scale_percent > 0 ? ui_scale_percent/100.f : 1;
@@ -903,9 +1118,9 @@ static void ol_draw(void)
     } else {
         char key[128];
         /* Never put a password in a texture key, including during typing. */
-        snprintf(key,sizeof(key),"%u %d %d %d %d %u %u %s",pp.serial,pp.hot,ol.page,ol.focus,
-            online_busy(),(unsigned)SDL_utf8strlen(ol.password),
-            (unsigned)(ol.focus ? SDL_GetTicks()/530 : ol.page == OlQueue ? (SDL_GetTicks()-ol.started)/1000 : 0),
+        snprintf(key,sizeof(key),"%u %d %d %d %d %u %u %u %u %s",pp.serial,pp.hot,ol.page,ol.focus,
+            online_busy(),(unsigned)SDL_utf8strlen(ol.password),(unsigned)SDL_utf8strlen(ol.confirm),
+            (unsigned)SDL_utf8strlen(ol.code),(unsigned)(ol.focus ? SDL_GetTicks()/530 : ol.page == OlQueue ? (SDL_GetTicks()-ol.started)/1000 : 0),
             ol.page == OlFriends ? ol.search : ol.username);
         if (um_host_begin(&pp_host,(int)ceilf(width),(int)ceilf(height),key)) {
             struct UmStyle st = {pp.u,um_host_flat()};

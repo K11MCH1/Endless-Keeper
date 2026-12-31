@@ -73,15 +73,17 @@ Use disposable save folders and test accounts. Keep them separate from the insta
 | `EK_ONLINE_URL=http://127.0.0.1:PORT` | Override the compiled origin for an isolated local service. The client accepts only this loopback form and a port in 1–65535. A remembered session is bound to its origin. |
 | `KFX_ONLINE_TEST=TestPlayer` | Enable the welcome during a scripted menu run. With the loopback origin, log safe result summaries and allow `z90` to supply a test name and a disposable random password. Each new process generates its own password. |
 | `KFX_ONLINE_FORFEIT=200` | With both settings above, surrender after turn 200 through the normal gameplay action. The dedicated server decides the result. |
+| `KFX_RULETEST=recovery` | Check that grouped and ungrouped codes round-trip, and reject truncated, overlong or invalid codes. This check runs offline. |
 | `KFX_RULETEST=online` | On a loopback client, check the signed-in card, identity, creation date and frame count, the opponent in a two-human arena or the absence of profiles on AI seats in an Endless world. |
 | `EK_ONLINE_HOST_DIR` | Private per-process directory made by the supervisor for a dedicated game. A missing or invalid assignment stops startup when set. The directory contains temporary tickets. |
 
-For a new save, `KFX_WORLD_MENU=t350,z30,b96,z14,z31,z90,z35,z36,t1800,z12,z12` skips the message, registers later from the portrait with Remember login, and closes both windows. Reopen the same folder and confirm the prompt stays closed. Try `s41,b82` from the main menu to open Online through Multiplayer. A fresh process can resume a remembered session but its new `z90` password should fail for an old account. Never supply a real password to a test.
+For a new save, `KFX_WORLD_MENU=t350,z30,b96,z14,z31,z90,z35,z36,t1800,t350,z82,z12,z12` skips the message, registers later from the portrait with Remember login, and closes both windows. Reopen the same folder and confirm the prompt stays closed. Try `s41,b82` from the main menu to open Online through Multiplayer. A fresh process can resume a remembered session but its new `z90` password should fail for an old account. Never supply a real password to a test.
 
 | Menu step | Action |
 | --- | --- |
 | `z12`, `z14` | Back or close, Online from the local overview |
 | `z30`–`z36` | Skip, register form, login form, username, password, remember, submit |
+| `z37` | Focus Confirm password during registration |
 | `z38`, `z39` | Endless and Deathmatch history |
 | `z40`–`z45` | Profile, Play, Leaderboards, Friends, Rewards, Account |
 | `z46`–`z48` | Switch current season and all time, older season, newer season |
@@ -90,6 +92,20 @@ For a new save, `KFX_WORLD_MENU=t350,z30,b96,z14,z31,z90,z35,z36,t1800,z12,z12` 
 | `z60`–`z64` | Deathmatch rating, highest day, keeper defeats, heroes killed, XP |
 | `z65`–`z70` | Frame, title, share portrait, reset portrait, sign out other devices, log out |
 | `z72`–`z77` | Select a visible row. Use `z10` and `z11` for previous and next page. |
-| `z90` | Fill the loopback test account or search field |
+| `z78`, `z79` | Forgot username or password, recovery code field |
+| `z80`, `z81`, `z82` | Account recovery settings, save recovery file, done |
+| `z83`, `z84`, `z85` | Highlight the issued code, press Copy, use the context menu Copy action |
+| `z90` | Fill the loopback test account (including confirmation on Register) or search field |
+| `z91`, `z92` | Enter an incorrect or correct confirmation for the disposable loopback password |
+| `z93` | Hold the displayed disposable code in memory, or enter it on the lookup screen. Loopback tests only. |
+| `z94`, `z95` | Press Ctrl+C or right-click the displayed recovery code. Scripted clipboard writes require the SDL dummy driver and a loopback test account. |
 
-For a two-client arena check, give each process its own save folder and test name. Start a trusted arena on the same service, then run `t350,z31,z90,z35,z36,t1800,z41,t1000,z50` on each client. Wait for both loading barriers. A single surrender should produce one loss, one win, one forfeit, ratings of 976 and 1024 and one placement each. Repeat with `z51` on new accounts to check that casual games leave both ratings at 1000 with zero placements. Verify that only the assigned humans have profile cards.
+After registration, use `z83,z94,z95,z85,z84` with the dummy driver. All three copy actions must report `issued code clipboard match 1`. Only the match result is logged.
+
+With a fresh disposable save and `KFX_ONLINE_TEST` on loopback, `z81` uses a new `recovery-test.txt` in the test save folder. It never opens the native dialog or overwrites a file. Keep the file and screenshots of issued codes out of logs and bug reports. On the reset form, `z90` generates a new random password for the subsequent login.
+
+To check replacement and recovery after registering, use `t350,z81,z82,z45,t1000,t350,z80,z90,z36,t1500,t350,z93,z82,z45,t1000,t350,z70,t1000,t350,z78,z93,z36,t1000,t350,z90,z91,z36,z92,z36,t1500,t350,z82,z90,z36,t1500`. Expect one password mismatch before a successful reset, then a login with the same profile.
+
+On a fresh save, run `t350,z31,z90,z37,z91,z36,P1,z92,z36,t1800,P2` against a local test service. The first submit must show **Passwords do not match**, clear only the confirmation and make no request. The second must register successfully with a single account lookup and registration request.
+
+For a two-client arena check, give each process its own save folder and test name. Start a trusted arena on the same service, then run `t350,z31,z90,z35,z36,t1800,t350,z82,z41,t1000,z50` on each client. Wait for both loading barriers. A single surrender should produce one loss, one win, one forfeit, ratings of 976 and 1024 and one placement each. Repeat with `z51` on new accounts to check that casual games leave both ratings at 1000 with zero placements. Verify that only the assigned humans have profile cards.
