@@ -37,6 +37,7 @@
 #include "world_social_screen.h"
 #include "world_social.h"
 #include "player_profile.h"
+#include "player_card.h"
 #include "world_colours.h"
 #include "world_side_panel.h"
 #include "gui_frontmenu.h"
@@ -1112,6 +1113,43 @@ static void ss_paint_portrait(struct UiCanvas *c, const struct UmStyle *st, int 
     um_frame(c, st, x0, y0, x0 + s, y0 + s, st->flat ? 0.0f : r, false);
 }
 
+/* Offline players and peers without a shared profile retain the creature icon. */
+static const struct PlayerCard *ss_card(const struct SsRow *r)
+{
+    if (!r->human || r->fake || r->online <= 0 || ss.menu_open || ss.req_open || world_keeper_panel_open()) return NULL;
+    return world_player_card(r->seat);
+}
+
+static int ss_badges(struct ProfileBadge *list)
+{
+    int count = 0;
+    for (int k = 0; k < ss.rows_shown && ss.first+k < ss.nrows; ++k) {
+        const int i = ss.first+k;
+        const struct PlayerCard *card = ss_card(&ss.rows[i]);
+        if (card) list[count++] = (struct ProfileBadge){card,ss.col_x[SsC_Face]+8*ss.u,
+            ss.list[1]+ss.row_h*k+5*ss.u,ss.row_h-14*ss.u,i};
+    }
+    return count;
+}
+
+static TbBool ss_open_portrait(int i, int mx, int my)
+{
+    if (i < 0 || i >= ss.nrows || !ss.rows[i].human || ss.rows[i].fake) return false;
+    struct ProfileBadge list[SS_ROWS_MAX];
+    const int count = ss_badges(list);
+    if (profile_badge_hit(list,count,mx,my) != i) return false;
+    ss_snd(true);
+    profile_inspect(false,ss_card(&ss.rows[i]),ss.rows[i].name);
+    return true;
+}
+
+static void ss_draw_badges(void)
+{
+    struct ProfileBadge list[SS_ROWS_MAX];
+    const int count = ss_badges(list);
+    profile_badges_draw(list,count);
+}
+
 /** One row (index i of the rows, k-th shown). */
 static void ss_paint_row(struct UiCanvas *c, const struct UmStyle *st, int i, int k, TbBool hot)
 {
@@ -1130,7 +1168,7 @@ static void ss_paint_row(struct UiCanvas *c, const struct UmStyle *st, int i, in
     const float cy0 = y0, ch = y1 - y0;
     /* the portrait */
     const float fs = ch - 10.0f * u;
-    ss_paint_portrait(c, st, r->portrait, ss.col_x[SsC_Face] + 8.0f * u, cy0 + (ch - fs) * 0.5f, fs);
+    if (!ss_card(r)) ss_paint_portrait(c, st, r->portrait, ss.col_x[SsC_Face] + 8.0f * u, cy0 + (ch - fs) * 0.5f, fs);
     /* the name, "(ai)", a friend's mark */
     {
         const float nx = ss.col_x[SsC_Name] + 10.0f * u, nw = ss.col_x[SsC_Name + 1] - nx - 10.0f * u;
@@ -1730,7 +1768,7 @@ static void ssc_row(int i, int k, TbBool hot, unsigned long now)
     /* the portrait */
     {
         const int s = h - (int)(8.0f * u);
-        ssc_portrait(r->portrait, (int)ss.col_x[SsC_Face] + (int)(8.0f * u), y0 + (h - s) / 2, s);
+        if (!ss_card(r)) ssc_portrait(r->portrait, (int)ss.col_x[SsC_Face] + (int)(8.0f * u), y0 + (h - s) / 2, s);
     }
     /* the name, "(ai)", a friend's mark */
     {
@@ -2270,6 +2308,7 @@ void world_social_screen_draw(void)
     if (ssc_on())
     {
         ssc_draw();
+        ss_draw_badges();
         return;
     }
     const int mx = GetMouseX(), my = GetMouseY();
@@ -2310,6 +2349,7 @@ void world_social_screen_draw(void)
                     r->creatures, r->rooms, r->spells, r->traps, r->played / 1200, r->online, (unsigned)(r->last_online / 30), r->ping,
                     (int)r->friend_, (int)ss_selected(r), (int)(i == hot_row), (unsigned)now_min);
                 h ^= ((uint32_t)r->rgb[0] << 16) | ((uint32_t)r->rgb[1] << 8) | r->rgb[2];
+                if (ss_card(r)) h ^= 0x20000000u;
                 if (r->human && !r->fake && world_dormant(r->seat)) h ^= 0x10000000u;
             }
             um_part(parts, &np, 1.0f, 0.0f, ss.list[0], ss.list[1] + ss.row_h * (float)k, ss.list[2] - ss.list[0], ss.row_h, 2.0f, h);
@@ -2337,6 +2377,7 @@ void world_social_screen_draw(void)
             um_host_painted(&ss_host, now);
         }
         um_host_show(&ss_host, 0, 0);
+        ss_draw_badges();
     }
     /* the online orbs: a narrow strip over the Last Online column, painted 30 times a second while one shows */
     {
@@ -2692,6 +2733,7 @@ TbBool world_social_screen_inputs(void)
                 ss_invite_toggle(&ss.rows[i]);
                 return true;
             }
+            if (ss_open_portrait(i,mx,my)) return true;
 #ifdef __ANDROID__
             /* (touch has no right button: a tap on the highlighted row opens its menu) */
             if (ss.rows[i].key == ss.selected)
@@ -2783,6 +2825,11 @@ static void ss_net_test(long t)
             world_social_screen_show();
         else if (strcmp(tok, "log") == 0)
             ss_net_log();
+        else if (!strcmp(tok,"profile") && i >= 0 && world_social_screen_open()) {
+            const float side = ss.row_h-14*ss.u;
+            ss_open_portrait(i,ss.col_x[SsC_Face]+8*ss.u+side/2,ss.list[1]+(i-ss.first)*ss.row_h+5*ss.u+side/2);
+            SYNCLOG("Social test: portrait row %d hit %d",i,profile_visible());
+        }
         else if (strcmp(tok, "invite") == 0)
             ss_invite_click();
         else if (strcmp(tok, "pick") == 0 && i >= 0)

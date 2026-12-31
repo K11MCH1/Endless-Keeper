@@ -5,7 +5,7 @@ Use disposable game data and an isolated network for multiplayer checks.
 | Setting | Behaviour |
 | --- | --- |
 | `KFX_WORLD_MENU` | Comma-separated frontend steps. `W` opens the World List and `V` refreshes it. `bN` clicks the enabled button with ID N. `v0` opens a loopback client with a test name. `v1` and `v2` send General and Team messages. `v3` logs membership, chat counts and start eligibility. `v5` holds the chat box, `v6` fills its history, `v7` swipes up two rows, `v8` enters 12345678 in the focused Seed box, `v9` scrolls down one wheel step, `v10` tries to enter 123456789 and should leave 12345678, `v11` drags the list thumb to the bottom, `v12` and `v13` drag the size slider to its minimum and maximum, `v14` and `v16` fill a solo lobby to 14 or 16 participants with bots and `v100` through `v355` tap a placed control with ID minus 100. |
-| `KFX_RULETEST=profiles` | With `KFX_WORLD_SOCIALTEST=30p`, check that Social opens the profile, the local keeper has one record for the world and that record includes time, level and kills. |
+| `KFX_RULETEST=profiles` | With `KFX_WORLD_SOCIALTEST=30p`, check that Social opens the profile, the player's shared summary has a portrait and the right record count, the local keeper has one record for the world and that record includes time, level and kills. |
 | `KFX_WORLD_SOCIALTEST=30p` | Open Social 30 turns into the session, click Player Profile after 12 more turns and close both panels after the checks. |
 | `KFX_DM_TEST_SETTINGS=1` | Let scripted hosts read and update `deathmatch-settings.bin` in the disposable save folder. Menu automation otherwise ignores host preferences. |
 | `KFX_DM_OFFLINE=1` | Open a local lobby without creating a listening socket. |
@@ -54,6 +54,9 @@ Use `KFX_WORLD_MENU=t350,b96,z2,z6,z3,z6,z7,z8,z9,z4,z12` to test navigation. `b
 | `z34` to `z36` | Rotate, mirror, reset |
 | `z37` to `z40` | Zoom out, zoom in, click slider centre, drag the preview |
 | `z50` to `z79` | Choose a creature in row order |
+| `z100` to `z115` | Click the portrait position of the specified lobby seat, starting with seat zero |
+
+On two local machines or test copies, try `z100,z13,z3,z6,z4,z12` on a guest after receiving the host's card. The host's portrait should open a read-only overview. The edit and history clicks should both log hit zero. In a full lobby of bots and one host, `z101` must log hit zero and `z100` should still open the host's own profile. In an Endless loopback test, set `KFX_TEST_LOOPBACK=1` and `KFX_WORLD_SOCIALNET=open@30,log@50,profile:other@110` on the joining player to exercise the first online human portrait.
 
 With `KFX_WORLD_MENU` set, `KFX_PORTRAIT_TEST` supplies a local image path to the file selection callback without opening the native dialog. Use an isolated save folder and `t350,b96,z13,z30,z39,z40,z34,z35,z32,z12` to import, adjust and save. Restart with `t350,b96,z13,z31,z33,z33,z12` to check playback and framing. The standalone test in `tests/world_gen/player_portraits.c` takes the SDL3_image test directory as its argument.
 

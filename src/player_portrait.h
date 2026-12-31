@@ -22,6 +22,9 @@ struct Portrait *portrait_copy_current(void);
 void portrait_release(struct Portrait *p);
 TbBool portrait_apply(struct Portrait *p); /* takes ownership only on success */
 int portrait_index(const struct Portrait *p); /* -1 for imported pictures */
+int portrait_frames(const struct Portrait *p, uint32_t *period);
+uint32_t portrait_frame_delay(const struct Portrait *p, int frame);
+int portrait_frame_at(const struct Portrait *p, uint32_t time_ms);
 int portrait_frame(const struct Portrait *p);
 struct PortraitCrop *portrait_crop(struct Portrait *p);
 void portrait_clamp(struct Portrait *p);

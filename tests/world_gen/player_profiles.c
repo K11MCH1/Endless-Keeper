@@ -6,6 +6,7 @@
 
 struct DmRoom dm_room;
 struct DmReport dm_report, dm_summary;
+void player_card_changed(void) {}
 static char folder[] = "/tmp/player-profiles-XXXXXX";
 const char *save_folder_file(const char *name, char *buf, size_t size)
 {

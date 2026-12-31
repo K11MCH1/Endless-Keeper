@@ -120,6 +120,7 @@ static void pe_act(int id)
         if (!portrait_apply(pe.draft)) { pe.error = "Cannot save portrait"; return; }
         pe.draft = NULL;
         ++portrait_revision;
+        player_card_changed();
         pe_finish();
     } else {
         struct PortraitCrop *crop = portrait_crop(pe.draft);
@@ -307,12 +308,13 @@ void profile_menu_test(void)
 
 static void pe_identity(void)
 {
-    const struct Career *db = profile_read();
-    const struct Portrait *p = portrait_current();
+    const struct Career *db = pp.remote ? NULL : profile_read();
+    const struct Portrait *p = pp.remote ? NULL : portrait_current();
     const float u = pp.u;
-    const int frame = portrait_frame(p);
+    const int frame = pp.remote ? player_card_frame(&inspected) : portrait_frame(p);
     const TbBool hot = pp.hot == PrPortrait && !pe.open;
     const char *name = *net_player_name ? net_player_name : net_config_info.net_player_name;
+    if (pp.remote) name = pp.name;
     if (!*name) name = world_text("Keeper");
     const float mid = PrSidebar*.5f;
     char key[120];
@@ -334,12 +336,15 @@ static void pe_identity(void)
         ui_stroke_rrect(c,x-r+4*u,y-r+4*u,x+r-4*u,y+r-4*u,r-4*u,u,UM_DIM);
         ui_line_fade(c,24*u,y,x-r-7*u,1.2f*u,UM_DIM);
         ui_line_fade(c,x+r+7*u,y,(PrSidebar-24)*u,1.2f*u,UM_DIM);
-        if (db) {
+        if (db || pp.remote) {
             char text[48];
-            snprintf(text,sizeof(text),"#%08X",(unsigned)db->id);
+            snprintf(text,sizeof(text),"#%08X",pp.remote ? inspected.id : (unsigned)db->id);
             pe_text(c,u,16,310,PrSidebar-32,24,UiF_Body,14,UM_GOLD,world_text("Player ID"));
             pe_text(c,u,16,334,PrSidebar-32,29,UiF_Body,17,UM_BRIGHT,text);
-            pp_date(text,sizeof(text),db->created);
+            if (!pp.remote) pp_date(text,sizeof(text),db->created);
+            else if (inspected.date) snprintf(text,sizeof(text),"%04u-%02u-%02u",
+                inspected.date/10000,inspected.date/100%100,inspected.date%100);
+            else SDL_strlcpy(text,"-",sizeof(text));
             pe_text(c,u,16,424,PrSidebar-32,23,UiF_Body,14,UM_GOLD,world_text("Profile created"));
             pe_text(c,u,16,447,PrSidebar-32,28,UiF_Body,17,UM_BRIGHT,text);
         }
@@ -349,8 +354,11 @@ static void pe_identity(void)
     um_part(&part,&count,u,0,mid-72,36,144,144,14,um_hash("%d %d %u",frame,hot,portrait_revision));
     if (um_host_parts(&pe_card,&part,count,full)) {
         struct UiCanvas *c = &pe_card.canvas;
-        pe_face(c,p,frame,(mid-72)*u,36*u,144*u,hot,false);
-        pe_pencil(c,(mid+58)*u,53*u,17*u,hot);
+        if (pp.remote) badge_face(c,&inspected,frame,(mid-72)*u,36*u,144*u,false);
+        else {
+            pe_face(c,p,frame,(mid-72)*u,36*u,144*u,hot,false);
+            pe_pencil(c,(mid+58)*u,53*u,17*u,hot);
+        }
         um_host_parts_end(&pe_card);
         um_host_painted(&pe_card,LbTimerClock());
     }

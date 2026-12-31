@@ -43,6 +43,12 @@ struct Career {
 };
 #pragma pack(pop)
 
+struct ProfileTotals {
+    uint64_t seconds, kills, gold, lost, heroes, hearts, distance, outposts, portals, level, day;
+    uint32_t count, wins, losses, draws, pending, departures, drops, undead, streak, best;
+};
+void profile_add_totals(struct ProfileTotals *t, const struct CareerEntry *e);
+
 /* Pointers remain valid until the next observation. NULL means unreadable. */
 const struct Career *profile_read(void);
 TbBool profile_save_failed(void);

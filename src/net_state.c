@@ -22,6 +22,7 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "net_state.h"
+#include "world_cards.h"
 #include "dm_lobby.h"
 #include "net_playout.h"
 
@@ -2120,7 +2121,7 @@ static void client_send_caps(void)
     const uint32_t timing = !builtin_server_playing() && !network_user_is_spectator(netstate.my_id)
         ? NS_CAP_TIMING : 0;
     const uint32_t caps = timing | (zstd ? (NS_CAP_ZSTD1 | NS_CAP_KFZ1) : 0u) | (kscm ? NS_CAP_KFM1 : 0u) |
-        ((getenv("KFX_NET_NODUAL") != NULL) ? 0u : NS_CAP_DUAL1) | NS_CAP_ROLES1 |
+        ((getenv("KFX_NET_NODUAL") != NULL) ? 0u : NS_CAP_DUAL1) | NS_CAP_ROLES1 | NETSTATE_CAP_PROFILE |
         ((getenv("KFX_NET_OLDLAYOUT") != NULL) ? 0u : NS_CAP_LAYOUT2) | /* test hook: as an older client says */
         ((getenv("KFX_NET_NORUNS") != NULL) ? 0u : NS_CAP_RUNS1);
     /* and the size of what the stream copies (audit 2026-11-28): a client of another release, whose struct Game is
@@ -3963,6 +3964,7 @@ void netstate_server_after_turn(void)
     }
     const int64_t t0 = get_time_tick_ns();
     const NetUserMask clients = client_mask();
+    world_cards_server(clients);
     fog_refresh_pages();
     {
         /* diagnostics (2026-11-08, cameras jumping on far dig orders): a player's camera that moved more than 16
@@ -4256,6 +4258,7 @@ void netstate_server_user_reset(NetUserId user)
 {
     if ((user <= SERVER_ID) || (user >= MAX_NET_USERS))
         return;
+    world_cards_forget(user);
     next_input_seq[user] = 0;
     memset(&last_input[user], 0, sizeof(last_input[user]));
     idle_turns[user] = 0;
@@ -5866,6 +5869,7 @@ void netstate_client_send_input(void)
     if (!client_has_keyframe)
         return;
     struct Packet *pckt = get_local_packet();
+    world_cards_client();
     pckt->turn = ++input_seq;
     pckt->checksum = input_team_session(netstate.my_id);
     world_hand_predict_input(pckt); /* the Hand picks up and drops at once on this screen (world_hand_predict.c) */
@@ -6231,6 +6235,7 @@ static void simcheck_cc_apply_compare(NetUserId c, const uint8_t *from, const ui
 /******************************************************************************/
 void netstate_level_start(void)
 {
+    world_cards_reset();
     client_last_input_valid = false;
     applied_input = last_service = service_gap = server_retries = 0;
     memset(&playback, 0, sizeof(playback));
@@ -6275,6 +6280,7 @@ void netstate_level_start(void)
 
 void netstate_level_end(void)
 {
+    world_cards_reset();
     shared_plan_ready = false;
     free(mem_entry);
     mem_entry = NULL;

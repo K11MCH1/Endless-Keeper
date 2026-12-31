@@ -1,7 +1,56 @@
 /* Standalone portrait test. Run with SDL_image's test/ folder as argv[1]. */
 #include "../../src/player_portrait.c"
+#include "../../src/player_card.c"
 #include <assert.h>
 #include <unistd.h>
+
+static const struct Career empty = {.id=123, .created=1705320000};
+const struct Career *profile_read(void) { return &empty; }
+void profile_add_totals(struct ProfileTotals *t, const struct CareerEntry *e) { assert(0); }
+
+static void check_card(const struct Portrait *gif)
+{
+    const struct PlayerCard *local = player_card_local();
+    assert(local && local->id == 123 && local->date/100 == 202401 && local->frames == 6);
+    assert(local->side == 64 && player_card_size(local) <= sizeof(*local));
+    const size_t len = player_card_size(local);
+    uint8_t unaligned[sizeof(*local)+1], pixels[64*64*4], original[sizeof(pixels)];
+    memcpy(unaligned+1,local,len);
+    struct PlayerCard remote;
+    assert(player_card_receive(&remote,unaligned+1,len,7) && remote.slot == 7);
+    for (int i = 0; i < remote.frames; ++i) {
+        assert(remote.duration[i] == portrait_frame_delay(gif,i));
+        player_card_pixels(&remote,i,pixels);
+        portrait_pixels(gif,i,original,64);
+        for (int j = 0; j < 64*64; ++j) {
+            int dx=2*(j%64)-63, dy=2*(j/64)-63;
+            if (dx*dx+dy*dy > 64*64) assert(!remote.pixels[i*64*64+j]);
+            else if (original[4*j+3] == 255) {
+                assert(pixels[4*j+3] == 255);
+                for (int k=0; k<3; ++k) assert(abs(pixels[4*j+k]-original[4*j+k]) <= 8);
+            }
+        }
+    }
+    const unsigned stamp = player_card_stamp();
+    assert(!player_card_receive(&remote,local,len-1,4));
+    assert(!player_card_receive(&remote,local,len+1,4));
+    assert(!player_card_receive(&remote,local,0,4));
+    struct PlayerCard bad = *local;
+    bad.duration[1] = 0;
+    assert(!player_card_receive(&remote,&bad,len,4));
+    bad = *local;
+    bad.frames = 0;
+    assert(!player_card_receive(&remote,&bad,len,4));
+    bad = *local;
+    bad.date = 20251301;
+    assert(!player_card_receive(&remote,&bad,len,4));
+    bad = *local;
+    bad.matches.pending = 1;
+    assert(!player_card_receive(&remote,&bad,len,4));
+    assert(player_card_stamp() == stamp && remote.slot == 7);
+    player_card_changed();
+    assert(player_card_stamp() != stamp);
+}
 
 static char folder[] = "/tmp/portraits-XXXXXX";
 const char *save_folder_file(const char *name, char *buf, size_t size)
@@ -82,6 +131,7 @@ int main(int argc,char **argv)
     portrait_pixels(saved,0,b,64);
     assert(!memcmp(a,b,sizeof(a)));
 
+    check_card(saved);
     char path[512];
     save_folder_file(FACE_FILE,path,sizeof(path));
     struct PortraitFile *f = current->file;

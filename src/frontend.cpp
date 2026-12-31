@@ -3924,7 +3924,7 @@ short frontend_draw(void)
             break;
         ui_blit_palette = frontend_palette; /* (endless: the software renderer's Molten windows in the frontend's palette) */
         /* Keep the scenery, but don't paint the main menu through the translucent profile. */
-        if (frontend_menu_state != FeSt_MAIN_MENU || !profile_visible())
+        if (!profile_visible())
         {
             uf_begin(); /* endless, the screens behind the main menu in the Molten look (ui_front.c) */
             draw_gui();

@@ -196,6 +196,7 @@
 #include "world_seek.h"
 #include "world_social.h"
 #include "player_profile.h"
+#include "player_card.h"
 #include "world_caretaker.h"
 #include "post_inc.h"
 
@@ -1969,6 +1970,10 @@ static void rt_profiles(void)
     rt_check("progress",row && row->seconds && row->world.hearts >= stats->hearts &&
         row->world.heroes >= stats->heroes_killed && row->world.level >= (unsigned)world_player_level(my_player_number),
         "recorded at least the observed level and kills, time %u",row ? row->seconds : 0);
+    const struct PlayerCard *card = world_player_card(my_player_number);
+    rt_check("card",card && db && card->id == (uint32_t)db->id && card->frames && card->worlds.count &&
+        card->worlds.count+card->matches.count == db->count && !world_player_card(PLAYER_NONE),
+        "shared summary belongs to this player, has a portrait and counts all records");
     if (db) rt_value("entries","%u",db->count);
     rt_done();
 }

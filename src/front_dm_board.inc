@@ -254,6 +254,34 @@ TbBool front_dm_touch(int phase, int x, int y)
     return true;
 }
 
+static int dm_badges(const struct FmPage *p, struct ProfileBadge *list)
+{
+    if (!dm.home || !dm.open || dm.dropdown || dm.editing || dm.picker.open) return 0;
+    int count = 0;
+    for (int i = 0; i < dm_room.roster.count; ++i) {
+        const struct DmMember *m = &dm_room.roster.member[i];
+        const struct FmEl *e = fm_find(p,FmI_Slot+4*m->slot);
+        if (!e || m->bot) continue;
+        const struct PlayerCard *card = dm_player_card(i);
+        if (!card) continue;
+        const float h = e->r.y1-e->r.y0;
+        list[count++] = (struct ProfileBadge){card,e->r.x0+roundf(e->px*1.55f)+h*.06f,e->r.y0+h*.06f,h*.88f,i};
+    }
+    return count;
+}
+
+static TbBool dm_open_portrait(const struct FmPage *p, int x, int y)
+{
+    if (dm_room.active || profile_visible()) return false;
+    struct ProfileBadge list[DmMaxRealms];
+    const int count = dm_badges(p,list);
+    int seat = profile_badge_hit(list,count,x,y);
+    if (seat < 0) return false;
+    if (fm_input_is_mine()) finish_button_area_input();
+    profile_inspect(true,dm_player_card(seat),dm_room.roster.member[seat].name);
+    return true;
+}
+
 static void dm_process_touch(void)
 {
     const TbBool field = dm_touch.id == FmI_Chat || dm_touch.id == FmI_DmSeed;
@@ -274,6 +302,7 @@ static void dm_process_touch(void)
         return;
     }
     const struct FmPage *p = fm_page();
+    if (dm_open_portrait(p,dm_touch.x,dm_touch.y)) return;
     if (!dm_touch.id) {
         /* As with a mouse press, ignore gaps inside the list. An outside
          * tap dismisses it without triggering the control underneath. */
@@ -323,12 +352,16 @@ static void dm_front_tick(void)
     }
     if (profile_visible()) return;
     dm_process_touch();
-    if (!dm.home || dm_room.active) return;
+    if (!dm.home || dm_room.active || profile_visible()) return;
     if (dm.picker.open && dm.picker.selected >= 0) {
         dm_picker_tick();
         return;
     }
     const int x = GetMouseX(), y = GetMouseY();
+    if (left_button_clicked && !dm_touch.active && !dm.sizing && dm_open_portrait(fm_page(),x,y)) {
+        left_button_clicked = left_button_released = 0;
+        return;
+    }
     if (wheel_scrolled_up || wheel_scrolled_down) {
         if (dm.list.limit && (dm.dropdown || dm.editing || dm.picker.open || dm_contains(dm.list.area,x,y)))
             dm_scroll_to(dm.list.first+(wheel_scrolled_up ? -1 : 1));
@@ -612,6 +645,7 @@ static void dm_cell(struct UiCanvas *c, const struct FmEl *e, float x, float y, 
                 dm_disc(c,x+gutter*.5f,y+h*.5f,gutter*.20f,dm_room.roster.member[seat].ready ? 12 : 5);
             x += gutter;
             w -= gutter + arrow;
+            if (seat >= 0 && !dm_room.roster.member[seat].bot) { x += h; w -= h; }
         } else if (slot || (e->style == DmCell_Choice && !option)) {
             x += inset;
             w -= inset+arrow;

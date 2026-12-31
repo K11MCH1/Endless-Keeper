@@ -38,6 +38,7 @@
 #include "config_keeperfx.h"
 #include "config_strings.h"
 #include "net_state.h"
+#include "world_cards.h"
 #include "net_secure.h"
 #include "world_stream.h"
 #include "world_circles.h"
@@ -560,6 +561,10 @@ TbError process_network_message(NetUserId source, void *server_buf, size_t frame
         return handle_exchange_message(source, server_buf, frame_size, message_type, expected_frame_type, frame_peer_id, read_pos, message_size);
     case NETMSG_UNPAUSE:
         return process_network_unpause_message(source, payload_size);
+    case NETMSG_PROFILE:
+        if (netstate.phase == NetPhase_InGame)
+            world_cards_message(source,read_pos,payload_size);
+        return Lb_OK;
     case NETMSG_WORLD_PING:
         if (netstate.phase == NetPhase_InGame)
             world_ping_message(source,read_pos,payload_size);

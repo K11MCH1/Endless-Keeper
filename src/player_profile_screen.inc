@@ -7,12 +7,9 @@ enum ProfileAction {
     PrOpponents, PrFormat, PrRules, PrPrev, PrNext, PrBack, PrPortrait, PrRow = 20,
     PrRows = 6, PrSidebar = 208, PrWidth = 800+PrSidebar, PrHeight = 516
 };
-struct ProfileTotals {
-    uint64_t seconds, kills, gold, lost, heroes, hearts, distance, outposts, portals, level, day;
-    uint32_t count, wins, losses, draws, pending, departures, drops, undead, streak, best;
-};
 static struct {
-    TbBool open, front, history;
+    TbBool open, front, history, remote;
+    char name[64];
     int tab, opponents, format, rules, page, detail, sheet, pages, hot;
     float u, x, y;
     struct GmR hit[PrRow+PrRows];
@@ -20,6 +17,8 @@ static struct {
     int rows[PrRows];
     uint32_t serial;
 } pp;
+/* Snapshot the card on open. The player's slot can disappear or be reused. */
+static struct PlayerCard inspected;
 static struct UmHost pp_host = {.name="profile",.slot=UmSl_GameMenu,.gen=0x64000000};
 static const char *const pp_results[] = {"Endless","Unresolved","Victory","Defeated","Draw"};
 
@@ -31,44 +30,16 @@ static TbBool pp_accept(const struct CareerEntry *e)
     return !pp.rules || (pp.rules == 1) == !!(e->flags & CareerClassic);
 }
 
-static void pp_total(struct ProfileTotals *t, const struct CareerEntry *e)
-{
-    t->count++;
-    if (e->result == CareerWorld) {
-        t->seconds += e->seconds;
-        t->kills += e->world.creatures;
-        t->gold += e->world.gold;
-        t->hearts += e->world.hearts;
-        t->lost += e->world.losses;
-        t->heroes += e->world.heroes;
-        t->outposts += e->world.outposts;
-        t->portals += e->world.portals;
-        t->distance = max(t->distance,e->world.distance);
-        t->day = max(t->day,e->world.day);
-        t->level = max(t->level,e->world.level);
-        t->undead += !!e->world.faction;
-        return;
-    }
-    t->drops += e->disconnects;
-    t->departures += !!(e->flags & CareerForfeit);
-    if (e->result == CareerPending) { ++t->pending; return; }
-    const struct CareerSeat *me = &e->seats[e->self];
-    t->seconds += e->seconds;
-    t->kills += me->killed;
-    t->lost += me->lost;
-    t->gold += me->gold;
-    t->undead += !!me->faction;
-    t->wins += e->result == CareerWin;
-    t->losses += e->result == CareerLoss;
-    t->draws += e->result == CareerDraw;
-    t->streak = e->result == CareerWin ? t->streak+1 : 0;
-    t->best = max(t->best,t->streak);
-}
-
 static void pp_refresh(void)
 {
-    const struct Career *db = profile_read();
+    const struct Career *db = pp.remote ? NULL : profile_read();
     ++pp.serial;
+    if (pp.remote) {
+        pp.worlds = inspected.worlds;
+        pp.matches = inspected.matches;
+        pp.pages = 1;
+        return;
+    }
     pp.worlds = pp.matches = (struct ProfileTotals){0};
     for (int i = 0; i < PrRows; ++i) pp.rows[i] = -1;
     int count = 0;
@@ -76,7 +47,7 @@ static void pp_refresh(void)
         const struct CareerEntry *e = &db->rows[i];
         const TbBool world = e->result == CareerWorld;
         if (!world && !pp_accept(e)) continue;
-        pp_total(world ? &pp.worlds : &pp.matches,e);
+        profile_add_totals(world ? &pp.worlds : &pp.matches,e);
         if (world != (pp.tab == PrEndless)) continue;
         int k = count++ - pp.page*PrRows;
         if (k >= 0 && k < PrRows) pp.rows[k] = i;
@@ -93,6 +64,7 @@ static void pp_date(char *dst, size_t n, uint64_t stamp)
     if (!parts || !strftime(dst,n,"%Y-%m-%d",parts)) SDL_strlcpy(dst,"-",n);
 }
 
+#include "player_badges.inc"
 #include "player_portrait_screen.inc"
 
 void profile_close(void)
@@ -106,20 +78,40 @@ void profile_close(void)
 
 TbBool profile_visible(void) { return pp.open; }
 
-void profile_show(TbBool frontend)
+static void pp_open(TbBool frontend, const struct PlayerCard *remote, const char *name)
 {
-    if (!frontend) profile_observe(true);
+    if (!remote && !frontend) profile_observe(true);
     memset(&pp,0,sizeof(pp));
     pp.front = frontend;
+    if (remote) {
+        pp.remote = true;
+        memcpy(&inspected,remote,player_card_size(remote));
+        SDL_strlcpy(pp.name,name,sizeof(pp.name));
+        SYNCLOG("Profile: inspecting remote player (%d frames)",inspected.frames);
+    }
     pp.open = true;
     pp.tab = PrOverview;
     pp.detail = -1;
     pp_refresh();
 }
 
+void profile_show(TbBool frontend)
+{
+    pp_open(frontend,NULL,NULL);
+}
+
+void profile_inspect(TbBool frontend, const struct PlayerCard *card, const char *name)
+{
+    /* No profile for an AI, empty seat or peer without a card. Never substitute ours. */
+    if (!card || !card->version) return;
+    if (card == player_card_local()) profile_show(frontend);
+    else pp_open(frontend,card,name);
+}
+
 static void pp_act(int action)
 {
     if (action <= PrNone || action >= PrRow+PrRows) return;
+    if (pp.remote && action > PrAchievements && action != PrBack) return;
     if (action == PrPortrait) { pe.open = true; return; }
     if (action >= PrRow) {
         pp.detail = pp.rows[action-PrRow];
@@ -319,6 +311,24 @@ static void pp_stats(struct UiCanvas *c)
     }
 }
 
+/* Keep progress legible in the paletted Classic menus, including the
+ * frontend, which uses a different palette from an active game. */
+static void pp_meter(struct UiCanvas *c, float x, float y, float w, float progress)
+{
+    const float u = pp.u;
+    x = (x+PrSidebar)*u;
+    y *= u;
+    w *= u;
+    const float h = fmaxf(2,4*u);
+    if (!c) {
+        LbDrawBox(pp.x+x,pp.y+y,w,h,cg_rgb(82,55,26));
+        if (progress > 0) LbDrawBox(pp.x+x,pp.y+y,fmaxf(1,w*progress),h,cg_ink(CgI_Gold));
+        return;
+    }
+    ui_fill_rrect(c,x,y,x+w,y+h,u,UM_DIM,UM_DIM,false);
+    if (progress > 0) ui_fill_rrect(c,x,y,x+fmaxf(1,w*progress),y+h,u,UM_GOLD_HI,UM_GOLD,false);
+}
+
 static void pp_achievements(struct UiCanvas *c)
 {
     const struct ProfileTotals *w = &pp.worlds, *m = &pp.matches;
@@ -328,26 +338,26 @@ static void pp_achievements(struct UiCanvas *c)
         {"Wins",m->wins,1}, {"Best win streak",m->best,10},
         {"Creatures killed",m->kills,500}, {"Matches",m->count-m->pending,100},
     };
-    int unlocked = 0;
+    int unlocked[2] = {0};
     char buf[48];
     for (int i = 0; i < 8; ++i) {
         const int x = 31+(i/4)*378, y = 169+(i%4)*66;
-        if (!(i%4)) pp_text(c,x+12,119,330,42,0,22,CgI_Gold,world_text(i ? "Deathmatch" : "Endless"));
         const TbBool done = list[i].value >= list[i].goal;
-        unlocked += done;
+        unlocked[i/4] += done;
         pp_band(c,x,y,360,58,done);
         pp_text(c,x+12,y+4,215,42,0,17,done ? CgI_Hot : CgI_Bright,world_text(list[i].label));
         snprintf(buf,sizeof(buf),"%llu / %llu",(unsigned long long)min(list[i].value,list[i].goal),
             (unsigned long long)list[i].goal);
         pp_text(c,x+228,y+4,120,42,2,17,CgI_Gold,done ? world_text("Unlocked") : buf);
-        if (c) {
-            float u = pp.u, progress = fminf(1,(float)list[i].value/list[i].goal);
-            const int bx = x+PrSidebar;
-            ui_fill_rrect(c,(bx+12)*u,(y+46)*u,(bx+348)*u,(y+49)*u,u,UM_DIM,UM_DIM,false);
-            if (progress > 0) ui_fill_rrect(c,(bx+12)*u,(y+46)*u,(bx+12+336*progress)*u,(y+49)*u,u,UM_GOLD_HI,UM_GOLD,false);
-        }
+        pp_meter(c,x+12,y+46,336,fminf(1,(float)list[i].value/list[i].goal));
     }
-    snprintf(buf,sizeof(buf),"%s   %d / 8",world_text("Unlocked"),unlocked);
+    for (int mode = 0; mode < 2; ++mode) {
+        int x = 43+mode*378;
+        pp_text(c,x,119,244,42,0,22,CgI_Gold,world_text(mode ? "Deathmatch" : "Endless"));
+        snprintf(buf,sizeof(buf),"%d / 4",unlocked[mode]);
+        pp_text(c,x+250,119,86,42,2,18,CgI_Hot,buf);
+    }
+    snprintf(buf,sizeof(buf),"%s   %d / 8",world_text("Unlocked"),unlocked[0]+unlocked[1]);
     pp_text(c,44,449,400,40,0,18,CgI_Gold,buf);
 }
 
@@ -434,19 +444,21 @@ static void pp_detail(struct UiCanvas *c, const struct CareerEntry *e)
 
 static void pp_paint(struct UiCanvas *c)
 {
-    const struct Career *db = profile_read();
+    const struct Career *db = pp.remote ? NULL : profile_read();
     memset(pp.hit,0,sizeof(pp.hit));
-    pp_rect(PrPortrait,-PrSidebar+32,34,148,148);
+    if (!pp.remote) pp_rect(PrPortrait,-PrSidebar+32,34,148,148);
     pp_text(c,170,16,460,44,1,22,CgI_Gold,world_text("Player Profile"));
-    if (profile_save_failed()) {
+    if (!pp.remote && profile_save_failed()) {
         pp_text(c,40,195,720,66,1,18,CgI_Ember,world_text("Profile unavailable"));
     } else if (db && pp.detail >= 0 && pp.detail < (int)db->count) {
         pp_detail(c,&db->rows[pp.detail]);
-    } else if (db) {
+    } else if (db || pp.remote) {
         const char *tabs[] = {"Overview","Endless","Deathmatch","Achievements"};
         for (int i = 0; i < 4; ++i)
             pp_button(c,PrOverview+i,30+187*i,67,179,42,world_text(tabs[i]),pp.tab == PrOverview+i);
-        if (pp.tab == PrEndless || pp.tab == PrDeathmatch) {
+        if (pp.remote && (pp.tab == PrEndless || pp.tab == PrDeathmatch)) {
+            pp_text(c,30,119,740,38,1,20,CgI_Gold,world_text("Stats"));
+        } else if (pp.tab == PrEndless || pp.tab == PrDeathmatch) {
             pp_button(c,PrStats,30,119,134,38,world_text("Stats"),!pp.history);
             pp_button(c,PrHistory,171,119,134,38,world_text("History"),pp.history);
             if (pp.tab == PrDeathmatch) {

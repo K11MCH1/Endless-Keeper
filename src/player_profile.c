@@ -4,6 +4,7 @@
  */
 #include "pre_inc.h"
 #include "player_profile.h"
+#include "player_card.h"
 #include "config.h"
 #include "dm_lobby.h"
 #include "dm_report.h"
@@ -140,6 +141,7 @@ static struct CareerEntry *entry(uint64_t id, TbBool world, int self)
         memset(e,0,sizeof(*e));
         e->id = id;
         e->result = world ? CareerWorld : CareerPending;
+        if (world) player_card_changed();
         e->self = self;
         dirty = true;
     }
@@ -230,11 +232,46 @@ static void observe_round(void)
             if (result == DmO_Won) e->result = CareerWin;
             if (result == DmO_Lost) e->result = CareerLoss;
             if (result == DmO_Draw) e->result = CareerDraw;
+            player_card_changed();
             SYNCLOG("Profile: final Deathmatch result %d, %u rounds and worlds",e->result,career->count);
         }
     }
     e->updated = time(NULL);
     dirty = true;
+}
+
+void profile_add_totals(struct ProfileTotals *t, const struct CareerEntry *e)
+{
+    t->count++;
+    if (e->result == CareerWorld) {
+        t->seconds += e->seconds;
+        t->kills += e->world.creatures;
+        t->gold += e->world.gold;
+        t->hearts += e->world.hearts;
+        t->lost += e->world.losses;
+        t->heroes += e->world.heroes;
+        t->outposts += e->world.outposts;
+        t->portals += e->world.portals;
+        t->distance = max(t->distance,e->world.distance);
+        t->day = max(t->day,e->world.day);
+        t->level = max(t->level,e->world.level);
+        t->undead += !!e->world.faction;
+        return;
+    }
+    t->drops += e->disconnects;
+    t->departures += !!(e->flags & CareerForfeit);
+    if (e->result == CareerPending) { ++t->pending; return; }
+    const struct CareerSeat *me = &e->seats[e->self];
+    t->seconds += e->seconds;
+    t->kills += me->killed;
+    t->lost += me->lost;
+    t->gold += me->gold;
+    t->undead += !!me->faction;
+    t->wins += e->result == CareerWin;
+    t->losses += e->result == CareerLoss;
+    t->draws += e->result == CareerDraw;
+    t->streak = e->result == CareerWin ? t->streak+1 : 0;
+    t->best = max(t->best,t->streak);
 }
 
 void profile_observe(TbBool ending)

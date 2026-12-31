@@ -10,6 +10,7 @@
 #include "world_net.h"
 #include "config.h"
 #include "net_resync.h"
+#include "player_card.h"
 #include "world_stream.h"
 #include "net_portforward.h"
 #include <stdlib.h>
@@ -57,10 +58,13 @@ static struct {
     uint8_t *checkpoint;
     size_t checkpoint_len;
     uint32_t map_id;
+    TbBool cards;
+    unsigned sent_card;
+    uint64_t card_next;
 } link_dm;
 static struct DmRoster *const roster = &dm_room.roster;
 
-enum { Hello = 1, Board, Snapshot, Claim, Talk, Launch, Progress, Play, Abort, Rules, Fetch, Terrain, Resume, Refused, Backup, Stored, Deputy, Challenge, Reclaim, BoardDetail, MapGroup, MapMetadata, History, Results, Returned, Forfeit };
+enum { Hello = 1, Board, Snapshot, Claim, Talk, Launch, Progress, Play, Abort, Rules, Fetch, Terrain, Resume, Refused, Backup, Stored, Deputy, Challenge, Reclaim, BoardDetail, MapGroup, MapMetadata, History, Results, Returned, Forfeit, RequestCard, PublicCard };
 /* v7 requires reliable postgame results and lobby return on both ends. */
 #define DM_PROTOCOL 0x444d0007
 /* Wire types contain only fixed-width fields. All supported game targets are little endian. */
@@ -84,6 +88,67 @@ static void broadcast(int type, const void *data, size_t len)
 {
     for (int i = 0; i < roster->count; ++i)
         send_to(link_dm.peer[i],type,data,len);
+}
+
+/* Optional v7 extension. Keep artwork out of the frequently sent roster.
+ * Slot numbers survive team sorting and removals, unlike roster indices. */
+static struct PlayerCard dm_cards[DmMaxRealms];
+static uint64_t card_allowed[DmMaxRealms];
+
+const struct PlayerCard *dm_player_card(int seat)
+{
+    if (seat < 0 || seat >= roster->count || roster->member[seat].bot) return NULL;
+    if (seat == dm_room.self) return player_card_local();
+    const int slot = roster->member[seat].slot;
+    if (slot < 0 || slot >= DmMaxRealms) return NULL;
+    const struct PlayerCard *card = &dm_cards[slot];
+    return card->version ? card : NULL;
+}
+
+static void dm_send_card(ENetPeer *peer, int seat)
+{
+    const struct PlayerCard *card = dm_player_card(seat);
+    if (!card) return;
+    /* The relay assigns the slot. Neither a guest nor its on-disk data can claim one. */
+    struct PlayerCard *out = &dm_cards[roster->member[seat].slot];
+    if (card != out) {
+        memcpy(out,card,player_card_size(card));
+        out->slot = roster->member[seat].slot;
+    }
+    send_to(peer,PublicCard,out,player_card_size(out));
+}
+
+static void relay_card(int who, const uint8_t *data, size_t n)
+{
+    if (who < 0 || who >= roster->count || roster->member[who].bot) return;
+    int slot = roster->member[who].slot;
+    uint64_t now = SDL_GetTicks();
+    if (now < card_allowed[slot]) return;
+    const TbBool first = !card_allowed[slot];
+    if (!player_card_receive(&dm_cards[slot],data,n,slot)) return;
+    card_allowed[slot] = now+1000;
+    for (int i = 0; i < roster->count; ++i) {
+        if (i == who || roster->member[i].bot) continue;
+        if (first) dm_send_card(link_dm.peer[who],i);
+        if (link_dm.peer[i] && card_allowed[roster->member[i].slot])
+            dm_send_card(link_dm.peer[i],who);
+    }
+    SYNCLOG("Deathmatch: shared profile from seat %d (%d frames)",who,dm_cards[slot].frames);
+}
+
+static void dm_publish_card(void)
+{
+    if (!roster->count || dm_room.self >= roster->count || dm_room.self < 0 ||
+        (!dm_room.host && !link_dm.cards) || link_dm.sent_card == player_card_revision() ||
+        SDL_GetTicks() < link_dm.card_next) return;
+    const struct PlayerCard *card = player_card_local();
+    link_dm.card_next = SDL_GetTicks()+1500;
+    if (!card) return;
+    link_dm.sent_card = player_card_revision();
+    if (!dm_room.host) send_to(link_dm.peer[0],PublicCard,card,player_card_size(card));
+    else for (int i = 0; i < roster->count; ++i)
+        if (link_dm.peer[i] && card_allowed[roster->member[i].slot])
+            dm_send_card(link_dm.peer[i],dm_room.self);
 }
 
 static void snapshot(int i)
@@ -230,6 +295,9 @@ static void unclaim(int seat)
 
 static void remove_member(int seat)
 {
+    int slot = roster->member[seat].slot;
+    dm_cards[slot].version = 0;
+    card_allowed[slot] = 0;
     unclaim(seat);
     --roster->count;
     for (int i = seat; i < roster->count; ++i) {
@@ -277,6 +345,7 @@ static void add_member(const char *name, ENetPeer *peer, TbBool bot, int slot)
     link_dm.peer[seat] = peer;
     if (peer) send_preview(peer);
     dm_changed(false);
+    if (peer) send_to(peer,RequestCard,NULL,0);
 }
 
 /* The same team-sorted order the player sees, even after individual slot edits. */
@@ -660,6 +729,9 @@ void dm_leave(void)
     close_lobby();
     free(link_dm.checkpoint);
     memset(&link_dm,0,sizeof(link_dm));
+    memset(dm_cards,0,sizeof(dm_cards));
+    memset(card_allowed,0,sizeof(card_allowed));
+    player_card_changed();
     memset(&dm_room,0,sizeof(dm_room));
     memset(&dm_report,0,sizeof(dm_report));
     memset(&dm_summary,0,sizeof(dm_summary));
@@ -825,6 +897,8 @@ static void on_request(ENetPeer *peer, int type, const uint8_t *p, size_t n)
                 send_preview(peer);
                 send_to(peer,Rules,&dm_room.rules,sizeof(dm_room.rules));
                 send_to(peer,Resume,roster,sizeof(*roster));
+                card_allowed[roster->member[i].slot] = 0;
+                send_to(peer,RequestCard,NULL,0);
                 uint8_t port[2] = {link_dm.port&255,link_dm.port>>8};
                 send_to(peer,Progress,port,sizeof(port));
                 return;
@@ -846,6 +920,7 @@ static void on_request(ENetPeer *peer, int type, const uint8_t *p, size_t n)
         } else add_member((const char *)p,peer,false,open_slot());
         return;
     }
+    if (type == PublicCard) { relay_card(who,p,n); return; }
     if (dm_room.active) {
         if (type == Forfeit && !n && link_dm.go) dm_room.surrender |= 1u << who;
         if (type == Fetch && !n && !peer->data) {
@@ -937,7 +1012,15 @@ static void receive_history(const uint8_t *p, size_t n, TbBool final)
 
 static void on_host(int type, const uint8_t *p, size_t n)
 {
-    if (type == Rules && n == sizeof(dm_room.rules) && !dm_room.active) {
+    if (type == RequestCard && !n && roster->count) {
+        link_dm.cards = true;
+    } else if (type == PublicCard && n >= offsetof(struct PlayerCard,pixels)) {
+        int slot = p[offsetof(struct PlayerCard,slot)];
+        int seat = dm_slot(slot);
+        if (seat >= 0 && seat != dm_room.self && !roster->member[seat].bot &&
+            player_card_receive(&dm_cards[slot],p,n,slot))
+            SYNCLOG("Deathmatch: received profile for seat %d (%d frames)",seat,dm_cards[slot].frames);
+    } else if (type == Rules && n == sizeof(dm_room.rules) && !dm_room.active) {
         memcpy(&dm_room.rules,p,n); /* Read-only options page. Never used to generate a client world. */
     } else if (type == Challenge && n == sizeof(roster->session)+NETSEC_KEY_LEN && !dm_room.active) {
         memcpy(&roster->session,p,sizeof(roster->session));
@@ -1033,6 +1116,10 @@ static void on_host(int type, const uint8_t *p, size_t n)
         } else {
             dm_room.self = self;
             *roster = r;
+            for (int slot = 0; slot < DmMaxRealms; ++slot) {
+                int seat = dm_slot(slot);
+                if (seat < 0 || roster->member[seat].bot || seat == self) dm_cards[slot].version = 0;
+            }
             if (type == Resume) {
                 SYNCLOG("Deathmatch: reclaiming slot %d",self);
                 dm_room.rejoining = true;
@@ -1099,6 +1186,7 @@ void dm_poll(void)
                 }
         }
     }
+    dm_publish_card();
     if ((!roster->count && SDL_GetTicks()-link_dm.since > 10000) ||
         (dm_room.loading && SDL_GetTicks()-link_dm.since > 110000)) {
         if (!dm_room.failed) WARNLOG("Deathmatch: timeout waiting for %s",roster->count ? "loading barrier" :
@@ -1249,6 +1337,7 @@ void dm_game_tick(void)
  * rules, board and slots. Never reuse a launch ticket or a loading barrier. */
 void dm_return_to_lobby(void)
 {
+    player_card_changed();
     discard_job();
     free(link_dm.checkpoint);
     link_dm.checkpoint = NULL;
@@ -1267,7 +1356,12 @@ void dm_return_to_lobby(void)
         struct DmMember tmp = roster->member[0];
         roster->member[0] = roster->member[i];
         roster->member[i] = tmp;
-        roster->member[i].slot = roster->member[0].slot;
+        int slot = roster->member[0].slot;
+        memcpy(&dm_cards[slot],&dm_cards[0],sizeof(dm_cards[0]));
+        dm_cards[slot].slot = slot;
+        card_allowed[slot] = card_allowed[0];
+        card_allowed[0] = 0;
+        roster->member[i].slot = slot;
         roster->member[0].slot = 0;
         link_dm.peer[i] = link_dm.peer[0];
         link_dm.peer[0] = NULL;

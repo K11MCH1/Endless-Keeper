@@ -76,11 +76,15 @@ Attracted creatures come from portals. Conversions include prison and torture ou
 
 Click the portrait at the top left of the main menu to open **Player Profile**. The main menu disappears until you close the profile. The background stays visible. You can also open the same profile from the Deathmatch lobby or the Social screen in a world. The left column shows your portrait, name, player ID and profile creation date. The empty medallion reserves space for a future rank.
 
-Click the portrait with the pencil to choose from 30 creatures or **Upload image**. The file picker requests your Documents folder and falls back to the game folder. Some devices choose their own starting location. JPG, JPEG, PNG and GIF files are supported. Animated GIFs play in the menu, profile and editor.
+Click the portrait with the pencil to choose from 30 creatures or **Upload image**. The file picker requests your Documents folder and falls back to the game folder. Some devices choose their own starting location. JPG, JPEG, PNG and GIF files are supported. Animated GIFs play in the menu, profile, editor and multiplayer portraits.
 
 Drag to position the image in the circle. Zoom with the slider, buttons or mouse wheel. **Rotate** turns it a quarter turn clockwise and **Mirror** flips it horizontally. **Reset** restores the original framing. **Apply** saves the picture and **Cancel** discards the preview. Use **Edit current** to adjust the saved portrait later.
 
 Images can be up to 16 MiB, 8192 pixels per side and 16,777,216 pixels total. GIFs can have up to 512 frames with a combined limit of 33,554,432 pixels counting the full canvas for each frame.
+
+In the Deathmatch lobby, match report and Endless Social list, click a human player's portrait to see their profile. You can view their statistics and achievements for both modes. Only your own profile has an editor, filters and history. AI slots, offline keepers and players without a shared profile have no clickable portrait.
+
+When you play with others on compatible versions, the game shares a circular thumbnail, player ID, profile creation date and summary statistics with other players in the session. Long GIFs use up to 24 frames spread over the whole loop. These statistics come from each player's device and are unverified.
 
 **Overview** compares the two modes. Each mode has its own **Stats** and **History**. Choose a history row to see that dungeon's progress or the match scoreboard. **Achievements** shows four milestones for each mode.
 
@@ -88,7 +92,7 @@ Deathmatch filters apply to both the statistics and the history. PvP means at le
 
 In Endless, resuming a world updates your existing record. Loading an older save keeps the highest counters already recorded for that dungeon. Creating another world with the same seed starts a fresh record.
 
-The profile belongs to the active save folder. Changing your nickname keeps your history. Back up `player-profile.dat` and `player-portrait.dat` with your saves. The portrait file keeps the crop settings and a local copy of any imported image, including its metadata. The game does not send it to other players. Deleting a world leaves its record in the profile. The game keeps this history on your device. World friendships and alliances still belong to the world where you made them.
+The profile belongs to the active save folder. Changing your nickname keeps your history. Back up `player-profile.dat` and `player-portrait.dat` with your saves. The portrait file keeps the crop settings and a local copy of any imported image, including its metadata. The original image, file path, metadata and individual history entries stay on your device. Deleting a world leaves its record in the profile. The game keeps this history on your device. World friendships and alliances still belong to the world where you made them.
 
 ## Returning to a match
 
@@ -161,4 +165,5 @@ DESCRIPTION_SPA = Cuatro mazmorras se enfrentan a orillas de un lago.
 * `player_profile.c` and `player_profile.h` persist versioned local records. `game_loop.c` samples progress and captures final reports. Endless uses a world ID (the optional `WID1` save section in `world_stream.c`) and keeper slot. Deathmatch uses the lobby session, launch revision and seat.
 * `player_profile_screen.inc` in `world_game_menu.c` handles both styles, filters, totals and milestones. `frontend.cpp`, `front_main.c`, `front_dm_board.inc` and `world_social_screen.c` open the same screen.
 * `player_portrait.c` loads the creature art, checks and decodes custom images, samples animation frames and saves the portrait. `player_portrait_screen.inc` draws the main-menu portrait, identity column, gallery and editor.
+* `player_card.c` produces and validates bounded RGB555 thumbnails and totals. `dm_lobby.c` relays cards by slot over the lobby connection. `world_cards.c` handles the optional Endless exchange through `net_state.c` and `net_exchange_common.c`. Cards stay outside the replicated game state. `player_badges.inc` draws and tests the portrait positions used in the lobby, Social and `world_dm_report.inc`.
 * See [Deathmatch test settings](test-settings.md) for the menu and rule checks.

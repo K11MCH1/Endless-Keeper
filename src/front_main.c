@@ -70,6 +70,7 @@
 #include "front_simple.h"
 #include "dm_lobby.h"
 #include "player_profile.h"
+#include "player_card.h"
 #include "front_network.h"
 #include "world_loading.h"
 #include "chat_box.h"
@@ -2193,6 +2194,11 @@ void front_main_draw(void)
             fm_paint(p);
         else
             fm_paint_classic(p);
+        if (dm.home && dm.open) {
+            struct ProfileBadge list[DmMaxRealms];
+            const int count = dm_badges(p,list);
+            profile_badges_draw(list,count);
+        }
     }
     memset(fm_st, 0, sizeof(fm_st));
     fm_changed();
@@ -2256,7 +2262,18 @@ TbBool front_main_test_step(char cmd, int arg)
 {
     switch (cmd)
     {
-    case 'z': profile_test_click(arg); return true;
+    case 'z':
+        if (arg >= 100 && arg < 100+DmMaxRealms && dm.home && dm.open) {
+            const struct FmPage *p = fm_page();
+            int seat = arg-100;
+            if (seat < dm_room.roster.count) {
+                const struct FmEl *e = fm_find(p,FmI_Slot+4*dm_room.roster.member[seat].slot);
+                if (e) dm_open_portrait(p,e->r.x0+roundf(e->px*1.55f)+(e->r.y1-e->r.y0)*.5f,
+                                        (e->r.y0+e->r.y1)*.5f);
+            }
+            SYNCLOG("Profile: lobby seat %d hit %d",arg-100,profile_visible());
+        } else profile_test_click(arg);
+        return true;
     case 'b':
         if (arg == FmI_Profile && frontend_menu_state == FeSt_MAIN_MENU) {
             profile_menu_test();

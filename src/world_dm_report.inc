@@ -115,6 +115,34 @@ static float dr_row_height(void)
     return fminf(38,340.0f/dm_room.roster.count);
 }
 
+static float dr_badge_side(void)
+{
+    return dr.tab == DrStats ? 28 : fminf(28,dr_row_height()-2);
+}
+
+static int dr_badges(struct ProfileBadge *list)
+{
+    const TbBool stats = dr.tab == DrStats;
+    const float row = dr_row_height(), side = dr_badge_side();
+    int count = 0;
+    for (int i = 0; i < (stats ? dr.columns : dm_room.roster.count); ++i) {
+        const int seat = stats ? dr.first+i : i;
+        const struct PlayerCard *card = dm_player_card(seat);
+        if (!card) continue;
+        float x = 59;
+        if (stats) {
+            char name[64];
+            dr_name(name,sizeof(name),seat);
+            const float w = (dr.w-302)/dr.columns;
+            const float text = fminf(w-14-side-4,ui_text_width(UiF_Body,20*dr.u,0,name)/dr.u);
+            x = 277+i*w+(w-text-side-4)*.5f;
+        }
+        float y = stats ? 124 : 133+i*row+(row-side)*.5f;
+        list[count++] = (struct ProfileBadge){card,dr.x+x*dr.u,dr.y+y*dr.u,side*dr.u,seat};
+    }
+    return count;
+}
+
 static int dr_event_cols(void)
 {
     return dr.w >= 1060 ? 3 : 2;
@@ -195,7 +223,8 @@ static void dr_chart(struct UiCanvas *c, const struct UmStyle *st, float fractio
         }
         dr_rect(c,41,y+row*.5f-5,10,10,2,colour);
         dr_name(buf,sizeof(buf),i);
-        dr_text(c,60,y,105,row,17,0,dr.selected == i ? UM_GOLD_HI : UM_BRIGHT,buf);
+        const float space = dm_player_card(i) ? dr_badge_side()+4 : 0;
+        dr_text(c,60+space,y,105-space,row,17,0,dr.selected == i ? UM_GOLD_HI : UM_BRIGHT,buf);
         snprintf(buf,sizeof(buf),"%d",dr_value(i,current));
         dr_text(c,170,y,62,row,17,2,colour,buf);
         for (int j = 0; j <= last; ++j) {
@@ -297,7 +326,8 @@ static void dr_stats(struct UiCanvas *c, const struct UmStyle *st)
         char buf[64];
         dr_name(buf,sizeof(buf),seat);
         dr_rect(c,x,125,1,434,0,UIC(244,197,121,58));
-        dr_text(c,x+7,120,w-14,36,20,1,dr_colour(seat),buf);
+        const float space = dm_player_card(seat) ? dr_badge_side()+4 : 0;
+        dr_text(c,x+7+space,120,w-14-space,36,20,1,dr_colour(seat),buf);
         for (int k = 0; k < 13; ++k) {
             const char *text = buf;
             if (!k) dr_time(buf,sizeof(buf),duration);
@@ -437,6 +467,7 @@ TbBool dm_result_inputs(void)
 {
     if (!dm_result_visible()) {
         if (dr.announced) {
+            if (dr.open) profile_close();
             um_host_forget(&dr_host);
             memset(&dr,0,sizeof(dr));
         }
@@ -447,6 +478,7 @@ TbBool dm_result_inputs(void)
         return false;
     }
     dm_result_prepare();
+    if (dr.open && profile_input()) return true;
     unsigned long now = LbTimerClock();
     if (dr.test && !dr.open && now-dr.notice >= 1000) {
         if (world_touch_enabled()) world_touch_test_finish();
@@ -480,7 +512,7 @@ TbBool dm_result_inputs(void)
         /* Exercise the real legend hit boxes, pin, move off and clear. */
         unsigned long age = now-dr.started-DrReveal;
         if (dr.test_step == 0) {
-            x = 88;
+            x = 114;
             y = 133 + (dm_room.roster.count-.5f)*dr_row_height();
             if (age >= 200) {
                 click = true;
@@ -498,6 +530,16 @@ TbBool dm_result_inputs(void)
         } else if (dr.test_step == 2) {
             SYNCLOG("Deathmatch: outside click, pinned seat %d",dr.focus);
             dr.test_step = 3;
+        }
+    }
+    if (click) {
+        struct ProfileBadge list[DmMaxRealms];
+        const int count = dr_badges(list);
+        int seat = profile_badge_hit(list,count,dr.x+x*dr.u,dr.y+y*dr.u);
+        if (seat >= 0) {
+            dr.automatic = false;
+            profile_inspect(false,dm_player_card(seat),dm_room.roster.member[seat].name);
+            return true;
         }
     }
     dr.hot = dr_hit(x,y);
@@ -559,6 +601,7 @@ void dm_result_draw(void)
 {
     if (!dm_result_visible()) return;
     set_pointer_graphic_menu();
+    if (dr.open && profile_visible()) { profile_draw(); return; }
     if (!dr.open) {
         if (dr.fallback) dr_fallback_notice();
         if (world_touch_enabled()) world_touch_draw(true);
@@ -606,5 +649,8 @@ void dm_result_draw(void)
         um_host_painted(&dr_host,now);
     }
     um_host_show(&dr_host,dr.x,dr.y);
+    struct ProfileBadge list[DmMaxRealms];
+    const int count = dr_badges(list);
+    profile_badges_draw(list,count);
     if (dr.tab == DrStats || (fraction == 1 && age >= DrReveal+300)) dr_test_capture(dr.tab);
 }

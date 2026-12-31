@@ -3,11 +3,22 @@
  * The game renderer, map generation and game networking stay out of this test. */
 #include "../../src/dm_lobby.c"
 #include "../../src/dm_maps.c"
+#include "../../src/player_card.c"
 #include <assert.h>
 
 #include <unistd.h>
 
 /* No external discovery or simulation. Isolate the preferences file. */
+/* The test host has no save data. Two of the fifteen peers share portraits. */
+const struct Career *profile_read(void) { return NULL; }
+void profile_add_totals(struct ProfileTotals *t,const struct CareerEntry *e) { assert(0); }
+const struct Portrait *portrait_current(void) { return NULL; }
+int portrait_index(const struct Portrait *p) { return -1; }
+int portrait_frames(const struct Portrait *p,uint32_t *period) { *period = 0; return 1; }
+int portrait_frame_at(const struct Portrait *p,uint32_t t) { return 0; }
+uint32_t portrait_frame_delay(const struct Portrait *p,int i) { return 0; }
+void portrait_pixels(const struct Portrait *p,int frame,uint8_t *rgba,int side) { assert(0); }
+
 static char test_dir[] = "/tmp/dm-test-XXXXXX";
 static int listed, capacity, away;
 static uint16_t lobby_port;
@@ -139,7 +150,7 @@ static void test_map_library(void)
 static struct Client {
     ENetHost *socket;
     ENetPeer *host;
-    int seat, general, team, count, denied, resumed, detail, reports;
+    int seat, general, team, count, denied, resumed, detail, reports, cards;
     uint64_t ticket;
 } clients[DmMaxAI];
 
@@ -161,6 +172,14 @@ static void pump(void)
                     memcpy(&r,p+2,sizeof(r));
                     c->seat = p[1];
                     c->count = r.count;
+                } else if (*p == RequestCard && i < 2) {
+                    struct PlayerCard card = {.id=i+1,.slot=0,.version=1,.side=32,.frames=2,.duration={50,100}};
+                    send_to(c->host,PublicCard,&card,player_card_size(&card));
+                } else if (*p == PublicCard) {
+                    struct PlayerCard card;
+                    assert(player_card_receive(&card,p+1,e.packet->dataLength-1,p[1+offsetof(struct PlayerCard,slot)]));
+                    assert(i < 2 && card.id == 2-i && card.frames == 2 && card.slot != 0);
+                    ++c->cards;
                 } else if (*p == BoardDetail) {
                     uint8_t ground[sizeof(dm_room.board.ground)];
                     size_t len;
@@ -234,6 +253,14 @@ int main(void)
     dm_set_slots(DmMaxAI,0);
     assert(dm_room.roster.count == DmMaxRealms && open_slot() < 0);
     assert(DmMaxRealms == 16 && DmFamilies == 8);
+    /* Even a stale cached human card in a reassigned slot cannot make an AI inspectable. */
+    for (int i = 1; i < DmMaxRealms; ++i) {
+        assert(roster->member[i].bot);
+        int slot = roster->member[i].slot;
+        dm_cards[slot].version = 1;
+        assert(!dm_player_card(i));
+        dm_cards[slot].version = 0;
+    }
     for (int i = 0; i < DmMaxRealms; ++i) {
         assert(dm_seat(dm_player(i)) == i);
         assert(dm_room.roster.member[i].team == i+1);
@@ -284,7 +311,13 @@ int main(void)
     }
     for (int j = 0; j < 500; ++j) pump();
     assert(dm_room.roster.count == DmMaxRealms && open_slot() < 0);
-    for (int i = 0; i < DmMaxAI; ++i) assert(clients[i].detail);
+    for (int i = 0; i < DmMaxAI; ++i) {
+        assert(clients[i].detail);
+        assert(clients[i].cards == (i < 2));
+        const struct PlayerCard *card = dm_player_card(clients[i].seat);
+        if (i < 2) assert(card && card->id == i+1 && card->slot == roster->member[clients[i].seat].slot);
+        else assert(!card);
+    }
     dm_set_slots(1,0);
     assert(dm_room.roster.count == DmMaxRealms);
     dm_command(DmcHeart,0,DmMaxRealms);

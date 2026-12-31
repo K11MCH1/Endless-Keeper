@@ -109,6 +109,7 @@
 #include "gui_soundmsgs.h"
 #include "dm_lobby.h"
 #include "player_profile.h"
+#include "player_card.h"
 #include "player_portrait.h"
 #include "bflib_sprite.h"
 #include <SDL3/SDL.h>

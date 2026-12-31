@@ -1,6 +1,6 @@
 /** @file player_portrait.c
  * Keep the original image and a non-destructive crop together in the active
- * save directory. No path, image or profile identifier travels to other players.
+ * save directory. Only the rendered crop is used for multiplayer thumbnails.
  */
 #include "pre_inc.h"
 #include "player_portrait.h"
@@ -368,8 +368,24 @@ int portrait_index(const struct Portrait *p)
 
 int portrait_frame(const struct Portrait *p)
 {
+    return portrait_frame_at(p,(uint32_t)SDL_GetTicks());
+}
+
+int portrait_frames(const struct Portrait *p, uint32_t *period)
+{
+    *period = p ? p->period : 0;
+    return p && p->gif ? p->gif->count : 1;
+}
+
+uint32_t portrait_frame_delay(const struct Portrait *p, int frame)
+{
+    return p && p->gif && frame >= 0 && frame < p->gif->count ? p->gif->delays[frame] : 0;
+}
+
+int portrait_frame_at(const struct Portrait *p, uint32_t time_ms)
+{
     if (!p || !p->gif || !p->period) return 0;
-    uint32_t t = SDL_GetTicks()%p->period;
+    uint32_t t = time_ms%p->period;
     for (int i = 0; i < p->gif->count; ++i) {
         if (t < (unsigned)p->gif->delays[i]) return i;
         t -= p->gif->delays[i];
