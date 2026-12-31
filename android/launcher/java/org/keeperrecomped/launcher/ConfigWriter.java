@@ -162,6 +162,12 @@ final class ConfigWriter {
             if (was == null || was.equals(e.getValue()) || FORCED.contains(key) || !was.equals(now.get(key)))
                 continue;
             takeBack(s, key, e.getValue());
+            // Acknowledge an in-game language change once. Otherwise selecting the original
+            // language again looks unchanged and the next schema refresh undoes the choice.
+            if ("LANGUAGE".equals(key) && e.getValue().equals(s.get("language"))) {
+                last.put(key, e.getValue());
+                s.setLastWritten(gameRoot.getPath(), last);
+            }
         }
     }
 

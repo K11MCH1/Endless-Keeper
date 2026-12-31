@@ -76,6 +76,7 @@
 #include "world_attract.h"
 #include "local_ui.h"
 #include "world_rules.h"
+#include "world_text.h"
 #include "post_inc.h"
 
 extern TbBool force_player_num;
@@ -277,7 +278,7 @@ static TbBool init_level(void)
     }
     level_load_time_phase(LevelLoadTime_GameSetup);
     if (!script_preloaded && !luascript_loaded) {
-        show_onscreen_msg(200,"%s: No Script %d", get_string(GUIStr_Error), level);
+        show_onscreen_msg(200,world_text("%s: No Script %d"), get_string(GUIStr_Error), level);
         JUSTMSG("Unable to load script level %d from %s", level, campaign.name);
     }
     world_attract_mark("map");

@@ -10,7 +10,8 @@
  *     The launcher's: a book face for headings and buttons (Windows: Palatino Linotype Bold, Georgia Bold; Android
  *     and Linux: Noto Serif Bold, DejaVu Serif Bold) and a plain face for what is read (Segoe UI, Arial; Roboto, Noto
  *     Sans, DejaVu Sans). fxdata/ui_head.ttf and fxdata/ui_body.ttf come first when there. With neither face the
- *     game's own small font is drawn, scaled.
+ *     game's own small font is drawn, scaled. For missing Hangul, Android queries its Korean font and all
+ *     platforms can fall back to the packaged font16.fxfont.
  */
 /******************************************************************************/
 #ifndef UI_PAINT_H

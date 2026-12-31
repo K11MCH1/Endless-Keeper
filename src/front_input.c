@@ -960,7 +960,7 @@ static short get_bookmark_inputs(void)
                 bmark->x = camera->mappos.x.stl.num;
                 bmark->y = camera->mappos.y.stl.num;
                 bmark->flags |= 0x01;
-                show_onscreen_msg(turns_per_second, "Bookmark %d stored", i + 1);
+                show_onscreen_msg(turns_per_second, world_text("Bookmark %d stored"), i + 1);
             }
             return true;
         }

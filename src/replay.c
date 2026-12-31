@@ -53,6 +53,7 @@
 #include "world_boss.h"
 #include "net_state.h"
 #include "world_rules.h"
+#include "world_text.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -1785,11 +1786,11 @@ void verify_replay_checksum(void)
         {
             ERRORLOG("PacketSave checksum - Out of sync (GameTurn %u)", get_gameturn());
             if (!is_onscreen_msg_visible())
-                show_onscreen_msg(turns_per_second, "Out of sync");
+                show_onscreen_msg(turns_per_second, "%s", world_text("Out of sync"));
         }
     }
     if (replay_map_mismatch && !is_onscreen_msg_visible())
-        show_onscreen_msg(turns_per_second, "Map data mismatch");
+        show_onscreen_msg(turns_per_second, "%s", world_text("Map data mismatch"));
 }
 
 void disable_packet_mode(void)
@@ -1802,6 +1803,6 @@ void disable_packet_mode(void)
     apply_local_user_preferences(SOLO_HUMAN_ID, UPF_ApplyOnTakeover);
     local_state.view_type = PVT_None;
     return_to_player_camera();
-    show_onscreen_msg(2*turns_per_second, "Packet mode disabled");
+    show_onscreen_msg(2*turns_per_second, "%s", world_text("Packet mode disabled"));
     set_gui_visible(true);
 }

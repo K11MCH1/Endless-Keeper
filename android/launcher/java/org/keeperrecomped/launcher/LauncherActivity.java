@@ -183,8 +183,9 @@ public final class LauncherActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        // The player may have changed the language from the in-game Options.
         if (pageReady)
-            send(stateJson(), "state");
+            send(stateJson(), "resume");
         if (savesAccessAsked) {
             savesAccessAsked = false;
             if (SavesFolder.access())
@@ -312,7 +313,7 @@ public final class LauncherActivity extends Activity {
                     int n = SavesFolder.copyMissing(SavesFolder.appSaves(LauncherActivity.this), dir);
                     prefs.edit().putString(SavesFolder.PREF, path).apply();
                     AppLog.i("saves folder " + path + ", " + n + " files copied there");
-                    send(err("Saves now go to " + path + (n > 0 ? " (" + n + " files copied there)" : "") + "."), "toast");
+                    send(err("Save folder %s (%s files copied)", path, n), "toast");
                     send(stateJson(), "state");
                 } catch (Exception e) {
                     AppLog.e("saves folder " + path, e);
@@ -417,7 +418,8 @@ public final class LauncherActivity extends Activity {
             try {
                 // what the game's Options changed since the last Play shows here too (GFX-3)
                 ConfigWriter.readBack(Paths.kfx(LauncherActivity.this), settings);
-                return settings.schema().toString();
+                return settings.schema().put("strings",
+                        LauncherStrings.load(LauncherActivity.this, settings.get("language"))).toString();
             } catch (Exception e) {
                 return "{\"settings\":[]}";
             }
@@ -497,8 +499,7 @@ public final class LauncherActivity extends Activity {
                     AppLog.e("saves back from " + path, e);
                 }
                 prefs.edit().remove(SavesFolder.PREF).apply();
-                send(err("Saves are kept inside the app again" + (n > 0 ? " (" + n + " files copied back)" : "")
-                        + ". The folder is left as it is."), "toast");
+                send(err("Saves are back inside the app (%s files copied). The folder is unchanged.", n), "toast");
                 send(stateJson(), "state");
             });
             return "";
@@ -527,7 +528,7 @@ public final class LauncherActivity extends Activity {
             io.execute(() -> {
                 try {
                     LogExport.Result r = LogExport.write(LauncherActivity.this);
-                    send(err("Saved to " + r.shown), "toast");
+                    send(err("Saved to %s", r.shown), "toast");
                     ui.post(() -> shareLog(r));
                 } catch (Exception e) {
                     AppLog.e("log export failed", e);
@@ -773,9 +774,9 @@ public final class LauncherActivity extends Activity {
         return o;
     }
 
-    private static JSONObject err(String message) {
+    private static JSONObject err(String message, Object... args) {
         try {
-            return new JSONObject().put("message", message);
+            return new JSONObject().put("message", message).put("args", new org.json.JSONArray(args));
         } catch (Exception e) {
             return new JSONObject();
         }

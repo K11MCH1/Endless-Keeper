@@ -169,6 +169,7 @@
 #include "local_ui.h"
 #include "builtin_server.h"
 #include "lag_watch.h"
+#include "world_text.h"
 #include "post_inc.h"
 
 #ifdef _MSC_VER
@@ -705,13 +706,13 @@ void toggle_hero_health_flowers(void)
     toggle_flag(game.mode_flags, MFlg_NoHeroHealthFlower);
     if (game.mode_flags & MFlg_NoHeroHealthFlower)
     {
-      statstr = "off";
+      statstr = world_text("Off");
     } else
     {
       do_sound_menu_click();
-      statstr = "on";
+      statstr = world_text("On");
     }
-    show_onscreen_msg(2*turns_per_second, "Hero health flowers %s", statstr);
+    show_onscreen_msg(2*turns_per_second, world_text("Hero health flowers %s"), statstr);
 }
 
 void reset_gui_based_on_player_mode(void)

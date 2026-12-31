@@ -354,7 +354,7 @@ static TbBool verify_startup_sprite_zip_checksums(const struct StartupSyncPacket
                 continue;
             }
             WARNLOG("Custom sprite zip differs between %s and %s: %s", network_user_name(host_user_id), network_user_name(i), required_sprite_zips[zip_idx]);
-            message_add_fmt(MsgType_Blank, 0, "/fxdata/%.30s differs for %.12s", required_sprite_zips[zip_idx], network_user_name(i));
+            message_add_fmt(MsgType_Blank, 0, world_text("/fxdata/%.30s differs for %.12s"), required_sprite_zips[zip_idx], network_user_name(i));
             verified = false;
         }
     }
@@ -551,7 +551,7 @@ TbBool init_players_network_game(void)
             continue;
         }
         WARNLOG("Required custom sprite zip missing: %s", required_sprite_zips[zip_idx]);
-        message_add_fmt(MsgType_Blank, 0, "/fxdata/%.30s missing", required_sprite_zips[zip_idx]);
+        message_add_fmt(MsgType_Blank, 0, world_text("/fxdata/%.30s missing"), required_sprite_zips[zip_idx]);
         initialized = reject_network_startup(NetJoin_FxdataMismatch);
         break;
     }
@@ -1288,8 +1288,9 @@ TbBool network_open_running_game(void)
     world_list_open();
     {
         /* (the words a built-in server's Online gives, builtin_server.c: the same on a phone, which opens its own) */
-        char said[96];
-        snprintf(said, sizeof(said), "Your world is online: others can join it (UDP port %u).", (unsigned)enet_get_bound_port());
+        char said[512], port[16];
+        snprintf(port, sizeof(port), "%u", (unsigned)enet_get_bound_port());
+        snprintf(said, sizeof(said), world_text("Your world is online: others can join it (UDP port %s).%s"), port, "");
         message_add(MsgType_Blank, 0, said);
     }
     SYNCLOG("Server: the world is open to the network (port %u, campaign %s, level %d)", (unsigned)enet_get_bound_port(),

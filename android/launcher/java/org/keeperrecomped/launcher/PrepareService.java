@@ -51,6 +51,7 @@ public final class PrepareService extends Service {
     }
 
     private NotificationManager nm;
+    private JSONObject strings;
     private PowerManager.WakeLock wake;
     private long lastNotify;
 
@@ -60,7 +61,9 @@ public final class PrepareService extends Service {
         Net.configure(this);
         AppLog.init(this);
         nm = getSystemService(NotificationManager.class);
-        nm.createNotificationChannel(new NotificationChannel(CHANNEL, "Preparing the game", NotificationManager.IMPORTANCE_LOW));
+        strings = LauncherStrings.load(this, new Settings(this).get("language"));
+        nm.createNotificationChannel(new NotificationChannel(CHANNEL,
+                LauncherStrings.label(strings, "Preparing the game"), NotificationManager.IMPORTANCE_LOW));
     }
 
     @Override
@@ -71,7 +74,7 @@ public final class PrepareService extends Service {
                 p.cancel();
             return START_NOT_STICKY;
         }
-        startForeground(NOTIFICATION, notification("Starting", 0, true), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+        startForeground(NOTIFICATION, notification(LauncherStrings.label(strings, "Starting"), 0, true), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
         if (running != null || intent == null) {
             AppLog.w("a task is already running");
             return START_NOT_STICKY;
@@ -136,6 +139,9 @@ public final class PrepareService extends Service {
                 State.put(this, "last_error", "");
             }
             done.remove("detail");
+            done.remove("detailArgs");
+            if (cancelled || error != null)
+                done.remove("labelArgs");
             publish(done);
         } catch (Exception ignored) {
         }
@@ -157,7 +163,8 @@ public final class PrepareService extends Service {
             return;
         lastNotify = now;
         if (running)
-            nm.notify(NOTIFICATION, notification(progress.optString("label"), progress.optInt("percent"), true));
+            nm.notify(NOTIFICATION, notification(LauncherStrings.progress(strings, progress),
+                    progress.optInt("percent"), true));
     }
 
     private Notification notification(String text, int percent, boolean ongoing) {
@@ -165,13 +172,13 @@ public final class PrepareService extends Service {
         Intent cancel = new Intent(this, PrepareService.class).setAction(ACTION_CANCEL);
         return new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat)
-                .setContentTitle("Keeper Recomped")
+                .setContentTitle(getApplicationInfo().loadLabel(getPackageManager()))
                 .setContentText(text)
                 .setProgress(100, percent, false)
                 .setOngoing(ongoing)
                 .setOnlyAlertOnce(true)
                 .setContentIntent(PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE))
-                .addAction(new Notification.Action.Builder(null, "Cancel",
+                .addAction(new Notification.Action.Builder(null, LauncherStrings.label(strings, "Cancel"),
                         PendingIntent.getService(this, 1, cancel, PendingIntent.FLAG_IMMUTABLE)).build())
                 .build();
     }

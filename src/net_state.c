@@ -87,6 +87,7 @@
 #include "world_intimidate.h"
 #include "world_boss.h"
 #include "creature_states.h"
+#include "world_text.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -5849,7 +5850,7 @@ void netstate_client_note_stall(void)
     if ((now - client_last_turn_ms < 3000) || (now - paused_at < 3000) || (now - shown < 2000))
         return;
     shown = now;
-    show_onscreen_msg(2 * turns_per_second, "Waiting for the server...");
+    show_onscreen_msg(2 * turns_per_second, "%s", world_text("Waiting for the server..."));
 }
 
 void netstate_client_send_input(void)

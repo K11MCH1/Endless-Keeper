@@ -24,6 +24,7 @@
 #include "config_crtrstates.h"
 
 #include "world_rules.h"
+#include "world_text.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -166,7 +167,7 @@ TbBool execute_lua_code_from_console(const char* code)
     }
 
     if (code == NULL) {
-        message_add(MsgType_Blank, 0, "no Lua code provided");
+        message_add(MsgType_Blank, 0, world_text("no Lua code provided"));
         return false;
     }
 
@@ -176,7 +177,7 @@ TbBool execute_lua_code_from_console(const char* code)
         ERRORLOG("Failed to execute Lua code: %s", message ? message : "Unknown error");
 
         // Pass the error message to message_add
-        message_add(MsgType_Blank, 0, "lua error, see log");
+        message_add(MsgType_Blank, 0, world_text("lua error, see log"));
 
         lua_pop(Lvl_script, 2); // Remove error message and traceback
         return false;

@@ -12,6 +12,10 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "ui_paint.h"
+#ifdef KFX_ANDROID
+#include <android/font.h>
+#include <android/font_matcher.h>
+#endif
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -682,13 +686,14 @@ static unsigned char *read_file(const char *path)
     return data;
 }
 
-static TbBool face_try(struct UiFace *face, const char *path)
+static TbBool face_try_index(struct UiFace *face, const char *path, int index, uint32_t required)
 {
     unsigned char *data = read_file(path);
     if (data == NULL)
         return false;
-    const int offset = stbtt_GetFontOffsetForIndex(data, 0);
-    if ((offset < 0) || !stbtt_InitFont(&face->info, data, offset))
+    const int offset = stbtt_GetFontOffsetForIndex(data, index);
+    if ((offset < 0) || !stbtt_InitFont(&face->info, data, offset) ||
+        (required && !stbtt_FindGlyphIndex(&face->info, (int)required)))
     {
         free(data);
         return false;
@@ -704,9 +709,31 @@ static TbBool face_try(struct UiFace *face, const char *path)
         stbtt_GetFontVMetrics(&face->info, &asc, &desc, &gap);
         face->cap_units = (float)asc * 0.7f;
     }
-    SYNCLOG("UI paint: font %s", path);
+    SYNCLOG("UI paint: font %s (face %d)", path, index);
     return true;
 }
+
+static TbBool face_try(struct UiFace *face, const char *path)
+{
+    return face_try_index(face, path, 0, 0);
+}
+
+#ifdef KFX_ANDROID
+/* Android can update or replace the system fonts. Ask for the actual file and
+   face, and verify the glyph: a match can still be a last-resort font. */
+static TbBool face_try_korean(struct UiFace *face)
+{
+    const uint16_t hangul = 0xD55C; /* 한 */
+    AFontMatcher *matcher = AFontMatcher_create();
+    AFontMatcher_setLocales(matcher, "ko-KR");
+    AFont *font = AFontMatcher_match(matcher, "sans-serif", &hangul, 1, NULL);
+    const TbBool loaded = face_try_index(face, AFont_getFontFilePath(font),
+        (int)AFont_getCollectionIndex(font), hangul);
+    AFont_close(font);
+    AFontMatcher_destroy(matcher);
+    return loaded;
+}
+#endif
 
 static struct UiFace *face_get(int font)
 {
@@ -960,20 +987,54 @@ static int bitmap_scale(float px)
     return max(1, (int)(px / 9.0f + 0.5f));
 }
 
-static float bitmap_width(float px, float spacing, const char *text)
+/* The game's Unifont covers Hangul even when the device has no usable Korean
+   face. A NULL canvas measures the same glyph, including in bitmap-only mode. */
+static int hangul_bitmap(struct UiCanvas *c, uint32_t cp, float px, float x, float baseline, UiColour col)
 {
-    const int s = bitmap_scale(px);
-    float w = 0.0f;
-    while (*text)
+    if (!((cp >= 0xAC00 && cp <= 0xD7A3) || (cp >= 0x1100 && cp <= 0x11FF) || (cp >= 0x3130 && cp <= 0x318F)))
+        return 0;
+    const unsigned char *bits = NULL;
+    int stride = 0, sw = 0, sh = 0;
+    if (LbDbcGetGlyphBits(LbUnifont16(), cp, &bits, &stride, &sw, &sh, NULL, NULL) != 0)
+        return 0;
+    const int h = max(1, (int)floorf(px + 0.5f));
+    const int w = max(1, (sw * h + sh / 2) / sh);
+    if (!c)
+        return w;
+    static TbBool logged = false;
+    if (!logged)
     {
-        const uint32_t cp = next_cp(&text);
-        const struct TbSprite *spr = (font_sprites != NULL) ? LbFontCharSprite(font_sprites, cp) : NULL;
-        w += (float)(((spr != NULL) ? spr->SWidth : 4) * s) + spacing;
+        SYNCLOG("UI paint: using bundled Unifont for missing Hangul");
+        logged = true;
+    }
+    const int left = (int)floorf(x + 0.5f);
+    const int top = (int)floorf(baseline - 0.85f * h + 0.5f);
+    /* Average the source pixels under each output pixel. Nearest-neighbour
+       shrinking loses entire strokes on the small Options labels. */
+    for (int dy = max(0, c->clip_y0 - top); dy < min(h, c->clip_y1 - top); ++dy)
+    {
+        const int y0 = dy * sh, y1 = y0 + sh;
+        for (int dx = max(0, c->clip_x0 - left); dx < min(w, c->clip_x1 - left); ++dx)
+        {
+            const int x0 = dx * sw, x1 = x0 + sw;
+            int ink = 0;
+            for (int sy = y0 / h; sy * h < y1; ++sy)
+            {
+                const int rows = min(y1, (sy + 1) * h) - max(y0, sy * h);
+                for (int sx = x0 / w; sx * w < x1; ++sx)
+                    if (bits[sy * stride + sx / 8] & (0x80 >> (sx & 7)))
+                        ink += rows * (min(x1, (sx + 1) * w) - max(x0, sx * w));
+            }
+            if (ink)
+                blend_a(c->px + ((size_t)(top + dy) * c->w + (size_t)(left + dx)) * 4, col,
+                    (ui_cov_lut[ink * 255 / (sw * sh)] * (col >> 24) + 127) / 255, false);
+        }
     }
     return w;
 }
 
-static void bitmap_text(struct UiCanvas *c, float px, float x, float baseline, UiColour col, float spacing, const char *text)
+/* With no TrueType face, use the same advances for measurement and drawing. */
+static float bitmap_text(struct UiCanvas *c, float px, float x, float baseline, UiColour col, float spacing, const char *text)
 {
     const int s = bitmap_scale(px);
     unsigned char buf[64 * 64];
@@ -981,10 +1042,21 @@ static void bitmap_text(struct UiCanvas *c, float px, float x, float baseline, U
     while (*text)
     {
         const uint32_t cp = next_cp(&text);
+        const int advance = hangul_bitmap(c, cp, px, pen, baseline, col);
+        if (advance)
+        {
+            pen += advance + spacing;
+            continue;
+        }
         const struct TbSprite *spr = (font_sprites != NULL) ? LbFontCharSprite(font_sprites, cp) : NULL;
         if ((spr == NULL) || (spr->SWidth > 64) || (spr->SHeight > 64) || (spr->Data == NULL))
         {
             pen += (float)(4 * s) + spacing;
+            continue;
+        }
+        if (!c)
+        {
+            pen += (float)(spr->SWidth * s) + spacing;
             continue;
         }
         LbSpriteDecode(buf, 64, spr->Data, spr->SWidth, spr->SHeight);
@@ -1004,6 +1076,7 @@ static void bitmap_text(struct UiCanvas *c, float px, float x, float baseline, U
         }
         pen += (float)(spr->SWidth * s) + spacing;
     }
+    return pen - x;
 }
 
 /* Like the bitmap cache, these entries belong to the drawing thread. A collision
@@ -1058,13 +1131,17 @@ static struct UiFace *glyph_face(struct UiFace *base, uint32_t cp)
         if (face_try(&fallback, path))
             fallback.state = 1;
 #else
+#ifdef KFX_ANDROID
+        if (install_info.lang_id == Lang_Korean && face_try_korean(&fallback))
+            fallback.state = 1;
+#endif
         static const char *const paths[] = {
             "/system/fonts/NotoSansCJK-Regular.ttc",
             "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
             "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         };
-        for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i)
+        for (size_t i = 0; fallback.state < 0 && i < sizeof(paths) / sizeof(paths[0]); ++i)
             if (face_try(&fallback, paths[i]))
             {
                 fallback.state = 1;
@@ -1081,7 +1158,7 @@ float ui_text_width(int font, float px, float spacing, const char *text)
     if (text == NULL)
         return 0.0f;
     if (face == NULL)
-        return bitmap_width(px, spacing, text);
+        return bitmap_text(NULL, px, 0, 0, 0, spacing, text);
     const float rounded = floorf(px * 4.0f) / 4.0f;
     float scale = 0.0f;
     float w = 0.0f;
@@ -1095,6 +1172,15 @@ float ui_text_width(int font, float px, float spacing, const char *text)
         struct UiAdvance metric = face_advance(current, cp);
         if (!metric.glyph)
         {
+            const int advance = hangul_bitmap(NULL, cp, px, 0, 0, 0);
+            if (advance)
+            {
+                w += advance + spacing;
+                last = NULL;
+                prev = 0;
+                n++;
+                continue;
+            }
             cp = '?';
             metric = face_advance(current, cp);
         }
@@ -1181,14 +1267,22 @@ static void text_pass(struct UiCanvas *c, struct UiFace *base, int font, float p
     {
         uint32_t cp = next_cp(&text);
         struct UiFace *face = glyph_face(base, cp);
-        if (face != last)
-            scale = stbtt_ScaleForMappingEmToPixels(&face->info, (float)px_q / 4.0f);
         struct UiAdvance metric = face_advance(face, cp);
         if (metric.glyph == 0)
         {
+            const int advance = hangul_bitmap(c, cp, px, pen, baseline, col);
+            if (advance)
+            {
+                pen += advance + spacing;
+                last = NULL;
+                prev = 0;
+                continue;
+            }
             cp = '?';
             metric = face_advance(face, cp);
         }
+        if (face != last)
+            scale = stbtt_ScaleForMappingEmToPixels(&face->info, (float)px_q / 4.0f);
         if (prev != 0 && last == face)
             pen += (float)face_kern(face, prev, cp) * scale;
         const int ix = (int)floorf(pen);

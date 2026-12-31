@@ -66,6 +66,8 @@ final class Prepare {
     private String task = "prepare";
     private int base, span; // current step's slice of the overall bar
     private String label = "";
+    // Keep values separate so the WebView can switch languages during a transfer.
+    private Object[] labelArgs = {};
 
     Prepare(Context context, Listener listener) {
         this.ctx = context.getApplicationContext();
@@ -83,20 +85,33 @@ final class Prepare {
             throw new Cancelled();
     }
 
-    private void step(int from, int to, String text) throws Cancelled {
+    private void step(int from, int to, String text, Object... args) throws Cancelled {
         check();
         base = from;
         span = to - from;
         label = text;
+        labelArgs = args;
         emit(0, null);
-        AppLog.i("step " + text);
+        AppLog.i("step " + (args.length == 0 ? text : String.format(Locale.ROOT, text, args)));
     }
 
-    private void emit(double fraction, String detail) {
+    private void finish(String text, Object... args) {
+        base = 100;
+        span = 0;
+        label = text;
+        labelArgs = args;
+        emit(1, null);
+    }
+
+    private void emit(double fraction, String detail, Object... args) {
         try {
             JSONObject p = new JSONObject();
             p.put("task", task).put("running", true).put("label", label)
                     .put("percent", Math.min(100, base + (int) Math.round(span * Math.max(0, Math.min(1, fraction)))));
+            if (labelArgs.length > 0)
+                p.put("labelArgs", new JSONArray(labelArgs));
+            if (args.length > 0)
+                p.put("detailArgs", new JSONArray(args));
             if (detail != null)
                 p.put("detail", detail);
             listener.update(p);
@@ -122,7 +137,7 @@ final class Prepare {
         Importer.Found found = importer.find();
         if (!found.keeperfx)
             throw new IOException("That is not a KeeperFX folder: pick the folder that holds fxdata, data and sound.");
-        emit(0, "Found KeeperFX in " + found.path + " (" + found.files + " files, " + mb(found.bytes) + ")");
+        emit(0, "Found %s in %s (%s files, %s)", "KeeperFX", found.path, found.files, mb(found.bytes));
         File kfx = Paths.kfx(ctx);
         File cfg = new File(kfx, "keeperfx.cfg");
         byte[] keptCfg = cfg.isFile() ? Files.readAllBytes(cfg.toPath()) : null;
@@ -137,7 +152,7 @@ final class Prepare {
                 Files.write(cfg.toPath(), keptCfg);
         }
         State.put(ctx, "kfx_imported_at", now());
-        step(100, 100, "KeeperFX data imported (" + found.files + " files)");
+        step(100, 100, "KeeperFX data imported (%s files)", found.files);
     }
 
     /**
@@ -155,7 +170,7 @@ final class Prepare {
         String label = ctx.getApplicationInfo().loadLabel(ctx.getPackageManager()).toString();
         String folder = Environment.DIRECTORY_DOWNLOADS + "/" + label + " KeeperFX data "
                 + new SimpleDateFormat("yyyy-MM-dd HH-mm", Locale.ROOT).format(new Date());
-        step(3, 100, "Exporting to " + folder);
+        step(3, 100, "Exporting to %s", folder);
         ContentResolver resolver = ctx.getContentResolver();
         long done = 0;
         byte[] buf = new byte[1 << 18];
@@ -189,7 +204,7 @@ final class Prepare {
             resolver.update(uri, ready, null, null);
             emit(total > 0 ? (double) done / total : 0, mb(done) + " / " + mb(total) + "  " + f.getName());
         }
-        step(100, 100, "Exported to Internal storage/" + folder);
+        step(100, 100, "Exported to %s", "Internal storage/" + folder);
     }
 
     /** Every file under dir (no links), largest first does not matter: the order of the listing. @return their bytes */
@@ -227,8 +242,8 @@ final class Prepare {
             step(0, 25, "Reading the game folder");
             Importer importer = new Importer(ctx.getContentResolver(), tree);
             Importer.Found found = importer.find();
-            emit(0, "Found " + (found.keeperfx ? "a KeeperFX installation" : "Dungeon Keeper") + " in " + found.path
-                    + " (" + found.files + " files, " + mb(found.bytes) + ")");
+            emit(0, "Found %s in %s (%s files, %s)", found.keeperfx ? "KeeperFX" : "Dungeon Keeper",
+                    found.path, found.files, mb(found.bytes));
             step(0, 25, "Importing Dungeon Keeper");
             int files = found.files;
             Importer.Progress shown = (done, total, file) -> {
@@ -305,8 +320,7 @@ final class Prepare {
                 State.put(ctx, "engine_error", e.getMessage());
             }
         }
-        base = 100; span = 0; label = "Ready";
-        emit(1, null);
+        finish("Ready");
     }
 
     // ---- Engine build ----
@@ -348,8 +362,7 @@ final class Prepare {
     void buildEngine() throws Exception {
         task = "build";
         buildEngineStep(0, 100);
-        base = 100; span = 0; label = "Engine ready";
-        emit(1, null);
+        finish("Engine ready");
     }
 
     private void buildEngineStep(int from, int to) throws Exception {
@@ -371,7 +384,7 @@ final class Prepare {
         if (alpha) {
             ref = state.optString("alpha_commit");
             if (ref.isEmpty()) {
-                step(from, from + 2, "Finding KeeperFX " + version + "'s source");
+                step(from, from + 2, "Finding KeeperFX %s source", version);
                 String runId = state.optString("alpha_run_id");
                 if (runId.isEmpty()) {
                     // Installed before run ids were kept: the latest alpha names its run directly.
@@ -393,7 +406,7 @@ final class Prepare {
         if (!alpha)
             build = 0; // a stable tag: the build number is not part of its version
         int fetchEnd = from + (to - from) * 25 / 100, toolsEnd = from + (to - from) * 35 / 100;
-        step(from + 2, fetchEnd, "Downloading KeeperFX " + version + " source");
+        step(from + 2, fetchEnd, "Downloading KeeperFX %s source", version);
         File src = KfxSource.fetch(ctx, ref, new File(work, "src"), (done, total) -> {
             emit(total > 0 ? (double) done / total : 0, mb(done));
             return !cancelled;
@@ -514,12 +527,12 @@ final class Prepare {
         String url = stable.getString("download_url");
         File archive = new File(Paths.downloads(ctx), fileName(url));
         int mid = from + (to - from) * 7 / 10;
-        step(from, mid, "Downloading " + stable.optString("name", "KeeperFX"));
+        step(from, mid, "Downloading %s", stable.optString("name", "KeeperFX"));
         Net.download(url, archive, stable.optLong("size_in_bytes", -1), (done, total) -> {
             emit(total > 0 ? (double) done / total : 0, mb(done) + " / " + (total > 0 ? mb(total) : "?"));
             return !cancelled;
         });
-        step(mid, to, "Installing " + stable.optString("name", "KeeperFX"));
+        step(mid, to, "Installing %s", stable.optString("name", "KeeperFX"));
         extract7z(archive, kfx, null);
         state = State.load(ctx);
         state.put("kfx_version", stable.optString("version")).put("alpha_version", "").put("alpha_title", "")
@@ -551,12 +564,12 @@ final class Prepare {
         String url = alpha.getString("download_url");
         File archive = new File(Paths.downloads(ctx), alpha.optString("filename", fileName(url)));
         int mid = from + (to - from) * 2 / 3;
-        step(from, mid, "Downloading alpha patch " + version);
+        step(from, mid, "Downloading alpha patch %s", version);
         Net.download(url, archive, alpha.optLong("size_in_bytes", -1), (done, total) -> {
             emit(total > 0 ? (double) done / total : 0, mb(done) + " / " + (total > 0 ? mb(total) : "?"));
             return !cancelled;
         });
-        step(mid, to, "Applying alpha patch " + version);
+        step(mid, to, "Applying alpha patch %s", version);
         extract7z(archive, kfx, null);
         state = State.load(ctx);
         state.put("alpha_version", version).put("alpha_title", alpha.optString("workflow_title", alpha.optString("title")))
@@ -654,8 +667,7 @@ final class Prepare {
         syncClassic(ctx);
         // A version picked by hand is kept until the player updates again.
         State.put(ctx, "pinned", true);
-        base = 100; span = 0; label = "Version installed";
-        emit(1, null);
+        finish("Version installed");
     }
 
     /** Update task: newest alpha (or stable) without re-importing. */
@@ -683,8 +695,7 @@ final class Prepare {
         fromTemplates(Paths.kfx(ctx));
         ConfigWriter.write(Paths.kfx(ctx), settings);
         syncClassic(ctx);
-        base = 100; span = 0; label = "Up to date";
-        emit(1, null);
+        finish("Up to date");
     }
 
     // ---- Endless Keeper's own files ----
@@ -748,7 +759,7 @@ final class Prepare {
         boolean have = new File(kfx, "levels/endless.cfg").isFile();
         File archive = new File(Paths.downloads(ctx), patch[1]);
         int mid = from + (to - from) * 2 / 3;
-        step(from, mid, "Downloading Endless Keeper " + EndlessBranches.selected(ctx, State.load(ctx)) + " files");
+        step(from, mid, "Downloading Endless Keeper %s files", EndlessBranches.selected(ctx, State.load(ctx)));
         try {
             Net.download(ENDLESS_RELEASES + patch[0] + "/" + patch[1], archive, -1, (done, total) -> {
                 emit(total > 0 ? (double) done / total : 0, mb(done) + " / " + (total > 0 ? mb(total) : "?"));
@@ -763,7 +774,7 @@ final class Prepare {
             throw new IOException("Cannot download Endless Keeper's files (" + patch[1] + "): " + e.getMessage()
                     + ". Endless Mode needs them: check the connection and tap Update.");
         }
-        step(mid, to, "Installing Endless Keeper " + EndlessBranches.selected(ctx, State.load(ctx)) + " files");
+        step(mid, to, "Installing Endless Keeper %s files", EndlessBranches.selected(ctx, State.load(ctx)));
         dropAlpha();
         extractZip(archive, kfx);
         State.put(ctx, "endless_files", endlessSignature(ctx, State.load(ctx)));
@@ -783,14 +794,13 @@ final class Prepare {
         fromTemplates(kfx);
         ConfigWriter.write(kfx, settings);
         syncClassic(ctx);
-        base = 100; span = 0; label = "Ready";
-        emit(1, null);
+        finish("Ready");
     }
 
     private File branchFile(JSONObject build, String kind, int from, int to) throws Exception {
         String name = build.getString(kind);
         File f = new File(Paths.downloads(ctx), name);
-        step(from, to, "Downloading " + name);
+        step(from, to, "Downloading %s", name);
         String expected = build.getString(kind + "Hash");
         if (!f.isFile() || !expected.equals("sha256:" + sha256(f))) {
             if (f.exists() && !f.delete()) throw new IOException("Cannot replace " + name);
@@ -823,7 +833,7 @@ final class Prepare {
                         .put("source","branch").put("for",dataVersion(state));
             }
             File patch = branchFile(build, "patch", 43, 79);
-            step(79,98,"Installing " + version);
+            step(79,98,"Installing %s", version);
             // Mark data incomplete first. A cancelled extraction must be repaired before Play.
             State.put(ctx,"branch_incomplete",true);
             extractZip(patch, Paths.kfx(ctx));
@@ -841,8 +851,7 @@ final class Prepare {
         if (engine != null) state.put("endless_build",version).put("branch_engine",engine).put("branch_tag",build.getString("tag"));
         state.put("endless_files",endlessSignature(ctx,state));
         State.save(ctx,state);
-        base = 100; span = 0; label = "Ready";
-        emit(1,null);
+        finish("Ready");
     }
 
     // ---- the creator's set pieces (2026-11-25) ----
@@ -908,7 +917,7 @@ final class Prepare {
             return "You have the latest set-pieces already.";
         File archive = new File(Paths.downloads(ctx), "endless-keeper-setpieces.zip");
         int mid = from + (to - from) * 2 / 3;
-        step(from, mid, "Downloading the set pieces of " + asset[2]);
+        step(from, mid, "Downloading the set pieces of %s", asset[2]);
         Net.download(asset[0], archive, -1, (done, total) -> {
             emit(total > 0 ? (double) done / total : 0, mb(done) + " / " + (total > 0 ? mb(total) : "?"));
             return !cancelled;
@@ -968,8 +977,7 @@ final class Prepare {
         String result = applySetPieces(0, 98);
         step(98, 100, "Writing settings");
         ConfigWriter.write(Paths.kfx(ctx), settings);
-        base = 100; span = 0; label = result;
-        emit(1, null);
+        finish(result);
     }
 
     // ---- Workshop ----
@@ -980,12 +988,12 @@ final class Prepare {
         if (!new File(kfx, "fxdata").isDirectory())
             throw new IOException("Prepare KeeperFX before installing workshop items.");
         File archive = new File(Paths.downloads(ctx), "workshop-" + id + "-" + safeName(filename));
-        step(0, 70, "Downloading " + name);
+        step(0, 70, "Downloading %s", name);
         Net.download(url, archive, size, (done, total) -> {
             emit(total > 0 ? (double) done / total : 0, mb(done) + " / " + (total > 0 ? mb(total) : "?"));
             return !cancelled;
         });
-        step(70, 100, "Installing " + name);
+        step(70, 100, "Installing %s", name);
         List<String> names = new ArrayList<>();
         String lower = filename.toLowerCase(Locale.ROOT);
         if (lower.endsWith(".zip")) {
@@ -1041,8 +1049,7 @@ final class Prepare {
         state.put("workshop", ws);
         State.save(ctx, state);
         discard(archive);
-        base = 100; span = 0; label = "Installed " + name;
-        emit(1, null);
+        finish("Installed %s", name);
     }
 
     /**

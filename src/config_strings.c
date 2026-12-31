@@ -190,6 +190,25 @@ static void load_gui_strings_data_for_mod_list(const struct ModConfigItem *mod_i
   }
 }
 
+/* Some gtext_kor entries still contain English. Keep updated Korean strings
+   and let mods override the result when they load after the base table. */
+static void fill_korean_gui_gaps(void)
+{
+    static char *const fallback[GUI_STRINGS_COUNT] = {
+#include "gui_ko.inc"
+    };
+    for (unsigned int i = 0; i < GUI_STRINGS_COUNT; ++i)
+    {
+        if (!fallback[i])
+            continue;
+        const unsigned char *s = (const unsigned char *)gui_strings[i];
+        while (s && *s && *s < 128)
+            ++s;
+        if (!s || !*s)
+            gui_strings[i] = fallback[i];
+    }
+}
+
 /**
  * Loads the language-specific strings data for game interface.
  */
@@ -210,6 +229,9 @@ TbBool setup_gui_strings_data(void)
     if (!fname || !load_gui_strings_data_from_file(fname, 0, Lang_English))
       return false;
   }
+
+  if (install_info.lang_id == Lang_Korean)
+    fill_korean_gui_gaps();
 
   // Default only one dat file as base and must exist.
   // So for mods, ignore mod section stage, keep only the mod order.

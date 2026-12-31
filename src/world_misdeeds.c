@@ -2198,11 +2198,11 @@ void world_misdeeds_on_kill(struct Thing *victim, struct Thing *killertng)
 
 static void md_show_sin(int sin, const char *who)
 {
-    char name[MD_SIN_TEXT_MAX], line[MD_SIN_TEXT_MAX], text[96];
-    snprintf(text, sizeof(text), "%s's vices melted into a sin on the rack:", who);
-    message_add(MsgType_Blank, 0, text);
-    snprintf(text, sizeof(text), "%s: %s.", md_sin_text(0, sin, name), md_sin_text(1, sin, line));
-    message_add(MsgType_Blank, 0, text);
+    char name[MD_SIN_TEXT_MAX], line[MD_SIN_TEXT_MAX], text[256], shown[640];
+    /* Use the same localized template and creature naming as Information events. */
+    snprintf(text, sizeof(text), "%s's vices melted into a sin on the rack. %s: %s.", who,
+        md_sin_text(0, sin, name), md_sin_text(1, sin, line));
+    message_add(MsgType_Blank, 0, world_notice_display(text, shown, sizeof(shown)));
 }
 
 static void md_tell_sin(PlayerNumber plyr_idx, int sin, const char *who)

@@ -50,6 +50,7 @@
 #include "room_treasure.h"
 #include "net_game.h"
 #include "world_colours.h"
+#include "world_text.h"
 #include "post_inc.h"
 
 extern void clear_input(struct Packet* packet);
@@ -750,7 +751,7 @@ TbBool process_user_global_cheats_packet_action(NetUserId user, struct Packet* p
   {
       case PckA_CheatEnter:
     //      game.???[my_player_number].cheat_mode = 1;
-          show_onscreen_msg(2*turns_per_second, "Cheat mode activated by player %d", plyr_idx);
+          show_onscreen_msg(2*turns_per_second, world_text("Cheat mode activated by player %d"), plyr_idx);
           return true;
       case PckA_CheatAllFree:
           make_all_creatures_free();

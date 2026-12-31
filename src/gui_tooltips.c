@@ -613,12 +613,12 @@ void toggle_tooltips(void)
   if (settings.tooltips_on)
   {
     do_sound_menu_click();
-    statstr = "on";
+    statstr = world_text("On");
   } else
   {
-    statstr = "off";
+    statstr = world_text("Off");
   }
-  show_onscreen_msg(2*turns_per_second, "Tooltips %s", statstr);
+  show_onscreen_msg(2*turns_per_second, world_text("Tooltips %s"), statstr);
   save_settings();
 }
 

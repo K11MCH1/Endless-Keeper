@@ -37,6 +37,7 @@
 
 #include <string.h>
 #include <ctype.h>
+#include "world_text.h"
 #include "post_inc.h"
 /******************************************************************************/
 
@@ -88,17 +89,17 @@ TbBool cumulative_screen_shot(void)
     }
     if (i >= 10000)
     {
-        show_onscreen_msg(turns_per_second, "No free filename for screenshot.");
+        show_onscreen_msg(turns_per_second, "%s", world_text("No free filename for screenshot."));
         return false;
     }
     TbBool ret = take_screenshot(fname);
     if (ret)
     {
-        show_onscreen_msg(turns_per_second, "File \"%s\" saved.", fname);
+        show_onscreen_msg(turns_per_second, world_text("File \"%s\" saved."), fname);
     }
     else
     {
-        show_onscreen_msg(turns_per_second, "Cannot save \"%s\".", fname);
+        show_onscreen_msg(turns_per_second, world_text("Cannot save \"%s\"."), fname);
     }
     return ret;
 }

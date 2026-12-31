@@ -199,6 +199,12 @@ int LbDbcCharWidthM(const struct AsianFont *font, uint32_t chr, long units_per_p
     return (int)((width + spacing) * units_per_px / 16);
 }
 
+/* The true-colour UI needs a stable source independent of the current sprite font. */
+const struct AsianFont *LbUnifont16(void)
+{
+    return &dbcfonts[1];
+}
+
 /** Fetch the raw glyph bitmap (packed MSB-first, 1 bit per pixel) for one DBC
  *  codepoint in an explicit font, for GL's on-demand glyph atlas. Mirrors
  *  dbc_get_sprite_for_char()'s lookup, parameterized instead of reading

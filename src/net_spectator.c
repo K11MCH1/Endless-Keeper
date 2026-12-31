@@ -46,6 +46,7 @@
 #include "config_creature.h"
 #include "thing_creature.h"
 #include "engine_camera.h"
+#include "world_text.h"
 #include "post_inc.h"
 
 #define THIN_JOIN_LOAD_MS 120000
@@ -1131,7 +1132,7 @@ void network_spectator_finish_seat(void)
     {
         thin_spectate_notice_at = 0;
         net_party_key = 0; /* co-op: the party's key was for this entry (a later join by another menu brings none) */
-        show_onscreen_msg(3 * turns_per_second, "You have joined the world"); /* "Joining the world..." was up */
+        show_onscreen_msg(3 * turns_per_second, "%s", world_text("You have joined the world")); /* "Joining the world..." was up */
     }
 }
 
@@ -1238,11 +1239,11 @@ static void start_spectating(PlayerNumber camera_player_number)
         if (net_party_key != 0)
         {
             /* co-op: a new player waits for its party partner (up to a minute) before its seat comes */
-            show_onscreen_msg(10 * turns_per_second, "Joining the world with your party...");
+            show_onscreen_msg(10 * turns_per_second, "%s", world_text("Joining the world with your party..."));
             thin_spectate_notice_at = LbTimerClock() + 70000;
             return;
         }
-        show_onscreen_msg(5 * turns_per_second, "Joining the world...");
+        show_onscreen_msg(5 * turns_per_second, "%s", world_text("Joining the world..."));
         thin_spectate_notice_at = LbTimerClock() + 8000;
         return;
     }
