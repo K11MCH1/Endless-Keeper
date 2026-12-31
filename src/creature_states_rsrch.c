@@ -106,7 +106,7 @@ int get_next_research_item(const struct Dungeon *dungeon)
     if (dungeon->research_num == 0)
         return -1;
     if (dungeon->dm_research_priority > 0 && dungeon->dm_research_priority <= dungeon->research_num &&
-        dm_match_active() && research_needed(&dungeon->research[dungeon->dm_research_priority - 1], dungeon))
+        dm_endless_active() && research_needed(&dungeon->research[dungeon->dm_research_priority - 1], dungeon))
         return dungeon->dm_research_priority - 1;
     for (long resnum = 0; resnum < dungeon->research_num; resnum++)
     {
@@ -143,14 +143,14 @@ int get_next_research_item(const struct Dungeon *dungeon)
             }
             break;
         case RsCat_Trap:
-            if (dm_match_active() && (rsrchval->rkind > 0) && (rsrchval->rkind < TRAPDOOR_TYPES_MAX) &&
+            if (dm_endless_active() && (rsrchval->rkind > 0) && (rsrchval->rkind < TRAPDOOR_TYPES_MAX) &&
                 ((dungeon->mnfct_info.trap_build_flags[rsrchval->rkind] & MnfBldF_Manufacturable) == 0))
             {
                 return resnum;
             }
             break;
         case RsCat_Door:
-            if (dm_match_active() && (rsrchval->rkind > 0) && (rsrchval->rkind < TRAPDOOR_TYPES_MAX) &&
+            if (dm_endless_active() && (rsrchval->rkind > 0) && (rsrchval->rkind < TRAPDOOR_TYPES_MAX) &&
                 ((dungeon->mnfct_info.door_build_flags[rsrchval->rkind] & MnfBldF_Manufacturable) == 0))
             {
                 return resnum;
@@ -252,7 +252,7 @@ CrCheckRet process_research_function(struct Thing *creatng)
     SYNCDBG(19,"The %s index %d produced %d research points",thing_model_name(creatng),(int)creatng->index,(int)work_value);
     if (world_caretaker_active(creatng->owner))
         return CrCkRet_Available; /* endless worlds: the Library is paused while the caretaker keeps the dungeon */
-    if (dm_match_active() && !world_dm_research_is_paid(creatng->owner))
+    if (dm_endless_active() && !world_dm_research_is_paid(creatng->owner))
         return CrCkRet_Available; /* Deathmatch: no progress until the research's gold is paid */
     dungeon->total_research_points += work_value;
     dungeon->research_progress += work_value;

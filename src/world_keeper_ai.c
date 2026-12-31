@@ -304,10 +304,18 @@ struct KaiView {
     TbBool fighting[PLAYERS_MAX];        /* a neighbour's creatures are fighting someone */
 };
 
+const struct Thing *world_keeper_ai_known_heart(PlayerNumber observer, PlayerNumber owner)
+{
+    const struct Thing *heart = find_players_dungeon_heart(owner);
+    if (observer != owner && dm_classic_active() && thing_exists(heart) && !thing_revealed(heart, observer))
+        return INVALID_THING;
+    return heart;
+}
+
 static void kai_look(PlayerNumber p, const struct Coord3d *heart, struct KaiView *v)
 {
     memset(v, 0, sizeof(*v));
-    const TbBool assistant = world_keeper_ai_is_assistant(p);
+    const TbBool use_fog = world_keeper_ai_is_assistant(p) || dm_classic_active();
     world_threat_army(p, &v->army);
     v->home_d2 = LONG_MAX;
     v->neutral_d2 = LONG_MAX;
@@ -341,7 +349,7 @@ static void kai_look(PlayerNumber p, const struct Coord3d *heart, struct KaiView
                 v->away++;
             continue;
         }
-        if (assistant && (creature_is_invisible(t) || !subtile_revealed(t->mappos.x.stl.num, t->mappos.y.stl.num, p)))
+        if (use_fog && (creature_is_invisible(t) || !thing_revealed(t, p)))
             continue;
         if (o == game.neutral_player_num)
         {
@@ -1459,6 +1467,7 @@ static TbBool kai_eco_foe_near(PlayerNumber p, MapSubtlCoord sx, MapSubtlCoord s
 static void kai_eco_scan_foes(PlayerNumber p, const struct Coord3d *heart)
 {
     const TbBool assistant = world_keeper_ai_is_assistant(p);
+    const TbBool use_fog = assistant || dm_classic_active();
     struct KaiEco *e = &kai_eco[p];
     e->foe_n = 0;
     const struct StructureList *slist = get_list_for_thing_class(TCls_Creature);
@@ -1479,8 +1488,7 @@ static void kai_eco_scan_foes(PlayerNumber p, const struct Coord3d *heart)
             ((world_raid_hero_target(t) == p && !world_raid_hero_retreating(t)) ||
              (world_siegecamp_hero(t) && !world_siegecamp_hidden(t) &&
               creature_control_get_from_thing(t)->party.target_plyr_idx == p));
-        if (assistant && !marker && (creature_is_invisible(t) ||
-            !subtile_revealed(t->mappos.x.stl.num, t->mappos.y.stl.num, p))) continue;
+        if (use_fog && !marker && (creature_is_invisible(t) || !thing_revealed(t, p))) continue;
         if (!kai_enemy(p, o) || (!marker && thing_is_creature_digger(t) && !(assistant && world_alarm_hero(t))) ||
             creature_is_kept_in_prison(t) ||
             creature_is_being_tortured(t) || creature_is_being_unconscious(t))
@@ -3400,7 +3408,7 @@ static void kai_world_explore(PlayerNumber p, struct Computer2 *comp, const stru
     double ux = 0.0, uy = 0.0;
     TbBool away = false;
     const PlayerNumber h = kai_nearest_human(p);
-    const struct Thing *hh = (h >= 0) ? find_players_dungeon_heart(h) : NULL;
+    const struct Thing *hh = (h >= 0) ? world_keeper_ai_known_heart(p, h) : NULL;
     if (thing_exists(hh))
     {
         int64_t hx, hy;
@@ -3779,7 +3787,7 @@ static void kai_think_stance(PlayerNumber p, struct Computer2 *comp, struct KaiS
             return;
         }
         /* nothing left to march on (the neighbour went, its heart out of reach): the assault ends */
-        const struct Thing *theirs_heart = (ks->target >= 0) ? find_players_dungeon_heart(ks->target) : INVALID_THING;
+        const struct Thing *theirs_heart = (ks->target >= 0) ? world_keeper_ai_known_heart(p, ks->target) : INVALID_THING;
         const TbBool reachable = thing_exists(theirs_heart) && (kai_dist2(&theirs_heart->mappos, &heart) <= KAI_SLABS2(KAI_REACH_R));
         if ((ks->target < 0) || ((v.near_d2[ks->target] == LONG_MAX) && !reachable && !is_there_an_attack_task(comp) &&
             ((GameTurnDelta)(game.play_gameturn - ks->since) > KAI_IDLE_ASSAULT)))
@@ -3794,11 +3802,9 @@ static void kai_think_stance(PlayerNumber p, struct Computer2 *comp, struct KaiS
             if (kai_start_attack(comp, ks->target, &v.near_pos[ks->target]))
                 SYNCLOG("Keeper AI: player %d (%s) marches on player %d's creatures at engine slab (%d,%d)", (int)p, tr->name,
                     (int)ks->target, (int)subtile_slab(v.near_pos[ks->target].x.stl.num), (int)subtile_slab(v.near_pos[ks->target].y.stl.num));
-        } else if (ks->target >= 0)
+        } else if (reachable)
         {
-            const struct Thing *theirs = find_players_dungeon_heart(ks->target);
-            if (thing_exists(theirs) && (kai_dist2(&theirs->mappos, &heart) <= KAI_SLABS2(KAI_REACH_R)) &&
-                kai_start_attack(comp, ks->target, &theirs->mappos))
+            if (kai_start_attack(comp, ks->target, &theirs_heart->mappos))
                 SYNCLOG("Keeper AI: player %d (%s) marches on player %d's heart", (int)p, tr->name, (int)ks->target);
         }
         return;
@@ -3826,7 +3832,7 @@ static void kai_think_stance(PlayerNumber p, struct Computer2 *comp, struct KaiS
         }
     }
     /* Once neighbours fall, the next opponent can lie outside the normal
-     * contact radius. The AI knows the same starting Heart pins as the player. */
+     * contact radius. In Classic only previously discovered Hearts qualify. */
     if (target < 0 && dm_match_active())
     {
         long best = LONG_MAX;
@@ -3834,7 +3840,7 @@ static void kai_think_stance(PlayerNumber p, struct Computer2 *comp, struct KaiS
         {
             if (o == PLAYER_GOOD || !kai_enemy(p, o) || get_player(o)->victory_state == VicS_LostLevel)
                 continue;
-            const struct Thing *other = find_players_dungeon_heart(o);
+            const struct Thing *other = world_keeper_ai_known_heart(p, o);
             if (!thing_exists(other))
                 continue;
             const long distance = kai_dist2(&other->mappos, &heart);
@@ -5231,7 +5237,7 @@ static PlayerNumber kai_nearest_human(PlayerNumber p)
     {
         if (!world_player_is_human(q) || !player_exists(get_player(q)))
             continue;
-        const struct Thing *hh = find_players_dungeon_heart(q);
+        const struct Thing *hh = world_keeper_ai_known_heart(p, q);
         if (!thing_exists(hh))
             continue;
         const int64_t dx = (int64_t)hh->mappos.x.stl.num - mine->mappos.x.stl.num;

@@ -15,17 +15,39 @@ static void dm_scrollbar(struct FmPage *p, struct FmBox area, float width, float
 static float dm_corner(void);
 static TbBool dm_map_ready(void);
 
+enum DmView { DmvExtra, DmvLarge, DmvMedium, DmvSmall, DmvList, DmvDetails, DmvTiles, DmvContent, DmvCount };
+enum DmSort { DmsPlayers, DmsName, DmsAuthor, DmsDate, DmsCount };
+enum { DmVisibleMaps = 4*DmMaxRealms };
+static const char *const dm_views[] = {
+    "Extra large icons","Large icons","Medium icons","Small icons","List","Details","Tiles","Content"
+};
+static const char *const dm_sorts[] = {"Players","Name","Author","Date"};
+struct DmPicker {
+    TbBool open, reverse;
+    int group, view, sort, first, count, selected;
+    unsigned long clicked;
+    int indices[DmMapLimit], totals[DmMapTabs], visible[DmVisibleMaps];
+    uint8_t cache[DmVisibleMaps];
+    uint32_t current;
+    char tabs[DmMapTabs][96], players[DmSeatLimit+1][64], sort_label[96], view_label[96];
+};
+static void dm_picker_open(void);
+static void dm_picker_click(int id, int x, int y);
+static void dm_picker_tick(void);
+static void dm_picker_sort(int choice);
+
 /* The lobby owns its setup independently of the Create World draft. */
 static struct {
     int open, home, tab_chat, dropdown, map_count, offset, scroll;
     int free, ai, empty, chat_rows;
     struct DmList list;
+    struct DmPicker picker;
     TbBool dragging;
     float grip;
     char chat_rows_text[32][DmChatLen+24];
     int slot_order[DmMaxRealms], popup_slot;
     enum DmMapType map_type;
-    char seed[33];
+    char seed[9]; /* DM_ENTRY uses the buffer size for typing and paste. */
     struct DmSetup setup;
     char name[20], address[64], line[DmChatLen], title[96], size[64], info[112];
     char names[DmMaxRealms][64], team[DmMaxRealms][8], order[DmMaxRealms][8];
@@ -42,10 +64,11 @@ static struct {
     int icons[DmRows];
 } dm;
 
-static void dm_open_lobby(const char *name, const char *address)
+static void dm_open_lobby(const char *name, const char *address, int port)
 {
     dm_leave();
     memset(&dm,0,sizeof(dm));
+    dm.picker.view = DmvLarge;
     dm_setup_defaults(&dm.setup);
     SDL_strlcpy(dm.name,*name ? name : world_text("Keeper"),sizeof(dm.name));
     SDL_strlcpy(net_player_name,dm.name,sizeof(net_player_name));
@@ -53,7 +76,7 @@ static void dm_open_lobby(const char *name, const char *address)
     fm_create_back = address ? FeSt_WORLD_LIST : FeSt_MP_MENU;
     if (address) {
         SDL_strlcpy(dm.address,address,sizeof(dm.address));
-        dm.open = dm_connect(dm.name,dm.address);
+        dm.open = dm_connect(dm.name,dm.address,port);
     } else {
         dm.open = dm_host(dm.name,getenv("KFX_DM_OFFLINE") != NULL);
         if (!dm.open) {
@@ -70,9 +93,9 @@ static void dm_open_lobby(const char *name, const char *address)
     frontend_set_state(FeSt_SP_CREATE);
 }
 
-void front_dm_join(const char *name, const char *address)
+void front_dm_join(const char *name, const char *address, int port)
 {
-    dm_open_lobby(name,address);
+    dm_open_lobby(name,address,port);
 }
 
 static void dm_close_home(void)
@@ -120,7 +143,7 @@ static const uint8_t *dm_colour(int index)
     return index < DmSeatBase ? dm_colors[index] : dm.swatches[index - DmSeatBase];
 }
 
-enum DmDrop { DropSlot = 1, DropColour, DropFaction, DropTeam, DropType, DropBiome, DropMaps, DropAI, DropBulk, DropOpenCount, DropAICount, DropEmptyCount, DropRuleset };
+enum DmDrop { DropSlot = 1, DropColour, DropFaction, DropTeam, DropType, DropBiome, DropSort, DropAI, DropBulk, DropOpenCount, DropAICount, DropEmptyCount, DropRuleset };
 
 enum DmCellStyle { DmCell_Frame, DmCell_Line, DmCell_Row, DmCell_Own, DmCell_Header, DmCell_Choice, DmCell_Popup,
     DmCell_Track, DmCell_Thumb, DmCell_Swatch = 16 };

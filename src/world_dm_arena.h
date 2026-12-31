@@ -4,10 +4,10 @@
 
 struct WgWorld;
 struct WgOptions;
-enum { DmStartChoices = 6 };
+enum { DmStartChoices = 6, DmFirstGoldChoice = 1 };
 int dm_start_choice(int setting, int index);
 void dm_set_start_choice(struct WgOptions *options, int setting, int index);
-int dm_start_resource(const struct WgOptions *options, int setting, int computer);
+int dm_start_resource(const struct WgOptions *options, int setting, int ai_bonus);
 enum { DmArenaSide = 64, DmDuelTag = 0xd1, DmProfiles = 3, DmSeatLimit = 16 };
 /* Nine full chunks plus room for rock on both sides at the smallest size. */
 enum { DmMinSide = 152, DmDefaultSide = 170, DmMaxSide = 208 };

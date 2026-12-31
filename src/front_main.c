@@ -58,6 +58,7 @@
 #include "net_state.h"
 #include "ui_molten.h"
 #include "ui_edit.h"
+#include "bflib_string.h"
 #include "ui_safe_area.h"
 #include "world_menu.h"
 #include "frontmenu_saves.h"
@@ -127,7 +128,7 @@ _Static_assert(FmI_ChoiceEnd <= FmI_Row0 && FmI_Pin+DmMaxRealms <= FmI_DmBulk &&
     "Deathmatch button ranges overlap");
 
 enum FmPageKind { FmP_None = 0, FmP_Main, FmP_Worlds, FmP_Create, FmP_Multi };
-enum FmKind { FmK_Button = 0, FmK_Input, FmK_Label, FmK_Heading, FmK_Note, FmK_List, FmK_Row, FmK_Arrow, FmK_Icon, FmK_Difficulty, FmK_DmMap, FmK_DmCell, FmK_DmPin, FmK_DmOption, FmK_DmWarn };
+enum FmKind { FmK_Button = 0, FmK_Input, FmK_Label, FmK_Heading, FmK_Note, FmK_List, FmK_Row, FmK_Arrow, FmK_Icon, FmK_Difficulty, FmK_DmMap, FmK_DmCard, FmK_DmCell, FmK_DmPin, FmK_DmOption, FmK_DmWarn };
 
 struct FmBox {
     float x0, y0, x1, y1;
@@ -996,6 +997,10 @@ static void fm_click(struct GuiButton *gbtn)
     if (dm.home && dm.dropdown && !fm_find(fm_page(), id))
         return;
     fm_changed();
+    if (dm.home && dm.picker.open) {
+        dm_picker_click(id,GetMouseX(),GetMouseY());
+        return;
+    }
     if (id >= FmI_DmOptions && id < FmI_DmEnd)
     {
         if (!dm_room.host && id != FmI_DmCancel && id != FmI_DmOptions &&
@@ -1018,7 +1023,7 @@ static void fm_click(struct GuiButton *gbtn)
         dm_start_match();
         break;
     case FmI_Deathmatch:
-        dm_open_lobby(*net_player_name ? net_player_name : net_config_info.net_player_name,NULL);
+        dm_open_lobby(*net_player_name ? net_player_name : net_config_info.net_player_name,NULL,0);
         break;
     case FmI_DmBack: case FmI_DmGenerate:
     case FmI_DmRole: case FmI_DmSize: case FmI_DmRoll:
@@ -1562,6 +1567,7 @@ static void fm_paint_classic(const struct FmPage *p)
         switch (e->kind)
         {
         case FmK_DmCell: case FmK_DmPin: dm_cell(NULL,e,x,y,state); break;
+        case FmK_DmCard: dm_paint_card(NULL,e,x,y,state); break;
         case FmK_DmMap: dm_paint(NULL,x,y,w); break;
         case FmK_DmOption: dm_paint_option(NULL,e,x,y,state); break;
         case FmK_DmWarn: dm_paint_warn(NULL,e,x,y); break;
@@ -1626,6 +1632,7 @@ static void fm_paint_el(struct UiCanvas *c, const struct UmStyle *st, const stru
     switch (e->kind)
     {
     case FmK_DmCell: case FmK_DmPin: dm_cell(c,e,x0,y0,state); break;
+    case FmK_DmCard: dm_paint_card(c,e,x0,y0,state); break;
     case FmK_DmMap: dm_paint(c,x0,y0,x1-x0); break;
     case FmK_DmOption: dm_paint_option(c,e,x0,y0,state); break;
     case FmK_DmWarn: dm_paint_warn(c,e,x0,y0); break;
@@ -1815,6 +1822,12 @@ static void fm_paint(const struct FmPage *p)
         if (e->kind == FmK_DmMap) {
             h = fm_hash_add(h, &dm_room.roster, sizeof(dm_room.roster));
             h = fm_hash_add(h, &dm_room.detailed, sizeof(dm_room.detailed));
+        }
+        if (dm.picker.open && e->id == FmI_DmRole)
+            h = fm_hash_add(h,&dm.picker.reverse,sizeof(dm.picker.reverse));
+        if (e->kind == FmK_DmCard) {
+            const int map = dm.picker.visible[e->id-FmI_Slot];
+            h = fm_hash_add(h,&map,sizeof(map));
         }
         h = fm_hash_str(h, e->text);
         h = fm_hash_str(h, e->text2);
@@ -2242,11 +2255,39 @@ TbBool front_main_test_step(char cmd, int arg)
     case 'v': /* Deathmatch fixtures: no socket is opened by filling the roster. */
         if (arg == 0) {
             const char *nick = getenv("KFX_DM_GUEST");
-            front_dm_join(nick && *nick ? nick : "Guest","127.0.0.1");
+            front_dm_join(nick && *nick ? nick : "Guest","127.0.0.1",DmPort);
             return true;
         }
         if (!dm.home) return false;
-        if (arg == 5) { /* exercise a real long press, including keyboard avoidance */
+        if ((arg == 19 || arg == 20) && dm.picker.open) {
+            const struct FmEl *e = fm_find(fm_page(),FmI_Slot);
+            if (e) {
+                const float star = dm_star_size(e);
+                lbDisplay.MMouseX = (arg == 19 ? e->r.x1-star/2 : (e->r.x0+e->r.x1)/2)/pixel_size;
+                lbDisplay.MMouseY = (e->r.y0+star/2)/pixel_size;
+            }
+        } else if (arg == 17 && dm.picker.open) {
+            const struct FmEl *e = fm_find(fm_page(),FmI_Slot);
+            if (e) {
+                int x = e->r.x1-dm_star_size(e)/2, y = e->r.y0+dm_star_size(e)/2;
+                front_dm_touch(0,x,y);
+                front_dm_touch(2,x,y);
+            }
+        } else if (arg == 18) {
+            SYNCLOG("Map picker: open %d, tab %d, view %d, sort %d, reversed %d, count %d, favorites %d, first %d, board %s",
+                dm.picker.open,dm.picker.group,dm.picker.view,dm.picker.sort,dm.picker.reverse,dm.picker.count,
+                dm.picker.totals[DmFavorites],dm.picker.first,dm_room.roster.map);
+        } else if (arg >= 30 && arg < 30+DmvCount && dm.picker.open) {
+            const struct FmEl *e = fm_find(fm_page(),FmI_DmSize);
+            if (e) {
+                const float pad = e->px*.65f;
+                const int x = e->r.x0+pad+(e->r.x1-e->r.x0-2*pad)*(arg-30)/(DmvCount-1);
+                const int y = (e->r.y0+e->r.y1)/2;
+                front_dm_touch(0,(e->r.x0+e->r.x1)/2,y);
+                front_dm_touch(1,x,y);
+                front_dm_touch(2,x,y);
+            }
+        } else if (arg == 5) { /* exercise a real long press, including keyboard avoidance */
             const struct FmEl *chat = fm_find(fm_page(),FmI_Chat);
             if (chat) {
                 front_dm_touch(0,chat->r.x0+5,chat->r.y0+4);
@@ -2265,8 +2306,13 @@ TbBool front_main_test_step(char cmd, int arg)
             } else if (arg == 9) wheel_scrolled_down = true;
             SYNCLOG("Deathmatch test: list offset %d, limit %d",dm.offset,list->limit);
         } else if ((arg == 8 || arg == 10) && fm_input_is_mine() && fm_id(input_button) == FmI_DmSeed) {
-            SDL_strlcpy(dm.seed,arg == 8 ? "12345678" : "123456789",sizeof(dm.seed));
-            input_field_pos = strlen(dm.seed);
+            /* Exercise the editor's actual capacity, including a ninth keystroke. */
+            dm.seed[0] = '\0';
+            input_field_pos = 0;
+            for (char digit[2] = "1"; digit[0] <= (arg == 8 ? '8' : '9'); ++digit[0]) {
+                if (LbLocTextStringInsert(dm.seed,digit,input_field_pos,input_button->maxval))
+                    ++input_field_pos;
+            }
         } else if (arg == 15 && dm.dropdown) {
             /* Tap outside a popup, directly over a background control. */
             const struct FmPage *p = fm_page();
@@ -2440,7 +2486,7 @@ static struct GuiButtonInit fm_create_buttons[] = {
   DM_ROW(7), DM_ROW(8), DM_ROW(9), DM_ROW(10), DM_ROW(11), DM_ROW(12), DM_ROW(13), DM_ROW(14), DM_ROW(15),
   DM_CONTROL(FmI_Choice+DmMaxRealms), DM_CONTROL(FmI_DmBulk), DM_CONTROL(FmI_General), DM_CONTROL(FmI_TeamChat), DM_CONTROL(FmI_Send),
   DM_CONTROL(FmI_Ready), DM_CONTROL(FmI_MapType), DM_CONTROL(FmI_SelectMap), DM_CONTROL(FmI_Biome),
-#define DM_ENTRY(id, field) { LbBtnT_EditBox, -3, 0, 0, fm_input_done, NULL, frontend_over_button, id, 999, 100, 999, 100, 300, 28, fm_draw, 0, GUIStr_Empty, 0, {.str = field}, sizeof(field) - 1, fm_place }
+#define DM_ENTRY(id, field) { LbBtnT_EditBox, -3, 0, 0, fm_input_done, NULL, frontend_over_button, id, 999, 100, 999, 100, 300, 28, fm_draw, 0, GUIStr_Empty, 0, {.str = field}, sizeof(field), fm_place }
   DM_ENTRY(FmI_Chat,dm.line), DM_ENTRY(FmI_DmSeed,dm.seed), DM_CONTROL(FmI_DmGenerate),
 #undef DM_ENTRY
 #undef DM_ROW

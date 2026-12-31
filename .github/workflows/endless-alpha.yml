@@ -50,7 +50,7 @@ jobs:
           set -euo pipefail
           mkdir -p stage artifacts
           7z x rel/both.7z -ostage >/dev/null
-          for map in multiplayer/deathmatch/*.dmap; do cmp "$map" "stage/$map"; done
+          for map in multiplayer/developer/*.dmap multiplayer/developer/*.lof; do cmp "$map" "stage/$map"; done
           cd stage
           for f in ek-launcher.exe EndlessKeeper.exe x64/EndlessKeeper.exe SDL3.dll x64/SDL3.dll; do test -s "$f"; done
           7z a -tzip -mx=7 "../artifacts/$FILE-patch.zip" . >/dev/null
@@ -65,7 +65,7 @@ jobs:
         run: |
           mkdir -p verify
           tar -xzf artifacts/*-linux_x86_64.tar.gz -C verify
-          for map in multiplayer/deathmatch/*.dmap; do
+          for map in multiplayer/developer/*.dmap multiplayer/developer/*.lof; do
             cmp "$map" "$(find verify -type f -path "*/$map" -print -quit)"
           done
       - uses: actions/upload-artifact@v6

@@ -57,7 +57,7 @@ void wg_dm_board(struct WgWorld *world, const struct DmBoard *board, const struc
 }
 
 /* A match has no Endless start layout, keeper candidates, seams or expanding regions. */
-struct WgWorld *wg_dm_world(uint64_t seed, int version, const struct WgOptions *options, int realms)
+struct WgWorld *wg_dm_world(uint64_t seed, int version, const struct WgOptions *options, int realms, int classic)
 {
     if (!dm_arena(realms)) return NULL;
     struct WgWorld *w = calloc(1, sizeof(*w));
@@ -66,6 +66,7 @@ struct WgWorld *wg_dm_world(uint64_t seed, int version, const struct WgOptions *
     w->version = version;
     if (options) w->options = *options;
     wg_enable_dm(w, realms);
+    w->dm_classic = classic;
     return w;
 }
 
@@ -158,7 +159,7 @@ static int dm_portal_direction(const struct WgWorld *w, int seat)
  * delta is a DM-only extension, retained by the existing rules snapshot. */
 int dm_start_choice(int setting, int index)
 {
-    static const int gold[DmStartChoices] = {0, 2000, 4000, 10000, 25000, 50000};
+    static const int gold[DmStartChoices] = {-1, 2000, 4000, 10000, 25000, 50000};
     static const int imps[DmStartChoices] = {2, 4, 8, 12, 13, 20};
     if (index < 0 || index >= DmStartChoices) return -1;
     return setting == WoMoney ? gold[index] : setting == WoImps ? imps[index] : -1;
@@ -174,12 +175,18 @@ void dm_set_start_choice(struct WgOptions *options, int setting, int index)
         wg_set(options, setting, value);
 }
 
-int dm_start_resource(const struct WgOptions *options, int setting, int computer)
+int dm_start_resource(const struct WgOptions *options, int setting, int ai_bonus)
 {
     if (setting != WoMoney && setting != WoImps) return 0;
     const int value = options->delta[setting] == INT16_MAX ?
         dm_start_choice(setting, DmStartChoices - 1) : wg_value(options, setting);
-    return computer ? 2 * value : value;
+    return ai_bonus ? 2 * value : value;
+}
+
+static int dm_seat_resource(const struct WgWorld *w, int seat, int setting)
+{
+    const int bonus = !w->dm_classic && seat != 0 && !(w->dm_humans & (1u << seat));
+    return dm_start_resource(&w->options, setting, bonus);
 }
 
 static int dm_chunk_seat(const struct WgWorld *w, int32_t cx, int32_t cy)
@@ -209,7 +216,7 @@ static struct WgStructRef dm_base_ref(const struct WgWorld *w, int seat)
     ref.portal_y = ref.heart_y;
     ref.gold_x = ref.heart_x - 5 * dm_portal_direction(w, seat);
     ref.gold_y = ref.heart_y;
-    ref.money = dm_start_resource(&w->options, WoMoney, enemy && !(w->dm_humans & (1u << seat)));
+    ref.money = dm_seat_resource(w, seat, WoMoney);
     ref.threat_radius = 48;
     ref.distance = enemy ? 2 * WG_CHUNK : 0; /* equal progression for every AI */
     ref.biome = dm_biome(w->dm_board, w->seed);
@@ -275,7 +282,7 @@ static int dm_chunk(struct WgWorld *w, int32_t cx, int32_t cy, struct WgChunk *o
         out->has_keeper = 1;
         out->keeper = ref.id;
     }
-    const int count = dm_start_resource(&w->options, WoImps, enemy && !(w->dm_humans & (1u << seat)));
+    const int count = dm_seat_resource(w, seat, WoImps);
     const int ring = sizeof(spots) / sizeof(spots[0]);
     /* Spread additional workers over distinct subtiles of the same claimed ring. */
     if (count > WG_MAX_CHUNK_THINGS || count > 3 * ring) return -1;

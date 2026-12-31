@@ -1223,6 +1223,22 @@ void wnet_menu_close(void)
     WM.on = false;
 }
 
+void wnet_menu_refresh(void)
+{
+    if (!WM.on) return;
+    /* Existing hubs send a full list on hello and push changes after that.
+       Preserve live invitations and parties, which belong to the current connection.
+       Never wait here for a pending connection or discard the visible rows. */
+    if (ws_open(&WM.ws) && !*WM.party && !*WM.invite_from && !*WM.invite_to) {
+        ws_close(&WM.ws);
+        WM.name[0] = '\0';
+    }
+    WM.ws.retry_at = now_ms();
+    WM.last_ping_round = now_ms() - PING_EVERY_MS;
+    memset(WM.pinged, 0, sizeof(WM.pinged));
+    LbNetLog("World list: refreshing hub, LAN and favourites\n");
+}
+
 void wnet_menu_poll(void)
 {
     if (!WM.on)

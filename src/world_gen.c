@@ -409,6 +409,7 @@ int wg_gems_allowed(const struct WgOptions *o, int circle)
 struct WgWorld {
     int dm_realms;
     unsigned dm_humans;
+    int dm_classic;
     const struct DmBoard *dm_board;
     const struct DmArena *dm_arena;
     struct WgOptions options;

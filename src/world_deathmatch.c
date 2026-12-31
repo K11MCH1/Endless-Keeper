@@ -199,8 +199,7 @@ static void dm_fast_start(struct WorldGameRules *rules)
             rules->item[i] = WgrA_On | (WgrH_Researched << 2);
     }
 
-    /* Top slider positions are unlimited mining and 10x player/training XP. */
-    world_game_rules_set_choice(rules, WgrR_Gold, world_game_rules_info(WgrR_Gold)->nch - 1);
+    /* Fast progression applies to player/training XP only. */
     world_game_rules_set_choice(rules, WgrR_PlayerXp, world_game_rules_info(WgrR_PlayerXp)->nch - 1);
     world_game_rules_set_choice(rules, WgrR_CreatureXp, world_game_rules_info(WgrR_CreatureXp)->nch - 1);
     world_game_rules_set_number(rules, WgrN_CreatureCap, 30);

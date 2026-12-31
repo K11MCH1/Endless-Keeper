@@ -50,6 +50,11 @@ static int dm_entries(int *keys)
 
 enum DmOptState { DmOpt_Off = 0, DmOpt_Researched, DmOpt_Unlocked, DmOpt_Fixed };
 
+static TbBool dm_classic_workshop_tab(void)
+{
+    return dm_rules_classic(&dm.draft) && (dm_groups[dm.tab] == WgrI_Door || dm_groups[dm.tab] == WgrI_Trap);
+}
+
 static int dm_row_state(int key)
 {
     if (dm_groups[dm.tab] == WgrI_Count)
@@ -69,7 +74,7 @@ static int dm_row_state(int key)
         return DmOpt_Off;
     if (!world_game_rules_item_on_in(&dm.draft, key))
         return DmOpt_Off;
-    if (it && it->kind == WgrI_Creature)
+    if ((it && it->kind == WgrI_Creature) || dm_classic_workshop_tab())
         return DmOpt_Unlocked;
     return world_game_rules_item_how_in(&dm.draft, key) == WgrH_Unlocked ? DmOpt_Unlocked : DmOpt_Researched;
 }
@@ -121,7 +126,9 @@ static void dm_cycle_row(int key)
     if (dm_row_locked(key))
         return;
     const int cur = dm_row_state(key);
-    if (dm_groups[dm.tab] == WgrI_Count || dm_groups[dm.tab] == WgrI_Creature)
+    if (dm_classic_workshop_tab())
+        dm_set_row_state(key, cur == DmOpt_Off ? DmOpt_Researched : DmOpt_Off);
+    else if (dm_groups[dm.tab] == WgrI_Count || dm_groups[dm.tab] == WgrI_Creature)
         dm_set_row_state(key, cur == DmOpt_Off ? DmOpt_Unlocked : DmOpt_Off);
     else
         dm_set_row_state(key, (cur + 1) % 3);
@@ -245,18 +252,20 @@ static void dm_options_layout(struct FmPage *p, float x, float y, float u)
             const char *label = row ? world_text("Starting imps") : world_text("Starting gold");
             DM_ADD(FmK_Label,0,0,top,286,22,14,label);
             snprintf(dm.computer[row], sizeof(dm.computer[row]), world_text("Each AI   %d"),
-                dm_start_resource(&dm.draft.generation, setting, 1));
+                dm_start_resource(&dm.draft.generation, setting, !dm_rules_classic(&dm.draft)));
             DM_ADD(FmK_Label,0,294,top,286,22,14,dm.computer[row]);
-            const float pitch = 586.f/DmStartChoices;
-            for (int i = 0; i < DmStartChoices; ++i)
+            const int first = row ? 0 : DmFirstGoldChoice;
+            const float pitch = 586.f/(DmStartChoices-first);
+            for (int i = first; i < DmStartChoices; ++i)
             {
                 const int value = dm_start_choice(setting, i);
                 snprintf(dm.amounts[row][i], sizeof(dm.amounts[row][i]), "%d", value);
-                struct FmEl *choice = DM_ADD(FmK_Button,FmI_DmRow+row*DmStartChoices+i,pitch*i,top+24,pitch-6,29,14,dm.amounts[row][i]);
+                struct FmEl *choice = DM_ADD(FmK_Button,FmI_DmRow+row*DmStartChoices+i,pitch*(i-first),top+24,pitch-6,29,14,dm.amounts[row][i]);
                 if (choice && value == current) choice->style = UmB_Primary;
             }
         }
-        DM_ADD(FmK_Note,0,0,289,580,22,11,world_text("Each AI starts with twice your gold and imps."));
+        if (!dm_rules_classic(&dm.draft))
+            DM_ADD(FmK_Note,0,0,289,580,22,11,world_text("Each AI starts with twice your gold and imps."));
     }
     else
     {
@@ -287,7 +296,7 @@ static void dm_options_layout(struct FmPage *p, float x, float y, float u)
         }
         if (workshop_off)
             DM_ADD(FmK_DmWarn,0,0,300,580,19,11,world_text("Workshop off: Traps and Doors are disabled"));
-        else if (dm_groups[dm.tab] != WgrI_Creature && dm_groups[dm.tab] != WgrI_Count)
+        else if (dm_groups[dm.tab] != WgrI_Creature && dm_groups[dm.tab] != WgrI_Count && !dm_classic_workshop_tab())
             DM_ADD(FmK_Note,0,0,300,580,19,10,world_text("? = Library research   /   Check = Unlocked at start"));
     }
     DM_ADD(FmK_Button,FmI_DmCancel,0,323,168,27,13,world_text("Cancel"));

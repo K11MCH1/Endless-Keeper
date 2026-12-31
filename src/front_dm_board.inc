@@ -19,11 +19,9 @@ static void dm_error(const char *key)
     snprintf(dm.info,sizeof(dm.info),"%s",world_text(key));
 }
 
-/* Use Create World's numeric seed range. Never turn invalid input into a
- * different map by hashing or truncating it. */
+/* The editor stops at eight characters. Require a positive decimal seed. */
 static unsigned dm_seed_value(void)
 {
-    if (strlen(dm.seed) > 8) return 0;
     unsigned value = 0;
     for (const char *s = dm.seed; *s; ++s) {
         if (*s < '0' || *s > '9') return 0;
@@ -94,9 +92,7 @@ static void dm_choose(int i)
         break;
     case DropBiome: dm_generate_board(b->side,i,r->seed); break;
     case DropAI: r->style = i; dm_changed(false); break;
-    case DropMaps:
-        if (!dm_select_map(i)) dm_error("Not enough starting points");
-        break;
+    case DropSort: dm_picker_sort(i); break;
     }
 }
 
@@ -130,11 +126,7 @@ static void dm_action(int id)
     case FmI_DmRole: dm.dropdown = DropAI; break;
     case FmI_Biome: dm.dropdown = DropBiome; break;
     case FmI_MapType: dm.dropdown = DropType; break;
-    case FmI_SelectMap:
-        dm.map_count = dm_list_maps();
-        if (dm.map_count) dm.dropdown = DropMaps;
-        else dm_error("No compatible maps");
-        break;
+    case FmI_SelectMap: dm_picker_open(); break;
     case FmI_DmGenerate: dm_commit_seed(); break;
     case FmI_DmRoll:
         dm_generate_board(dm_room.board.side,dm_room.board.biome,10000000u+SDL_rand(90000000));
@@ -160,6 +152,7 @@ static void dm_scroll_to(int first)
     if (first == dm.list.first) return;
     dm.list.first = first;
     if (dm.editing || dm.dropdown) dm.offset = first;
+    else if (dm.picker.open) dm.picker.first = first;
     else dm.scroll = dm.list.limit-first; /* Chat is anchored to the newest line. */
     fm_changed();
 }
@@ -181,13 +174,22 @@ static float dm_grip(int y)
  * release so dragging does not repeatedly reset spawns or send boards. */
 static void dm_slide_size(const struct FmEl *e, int x, TbBool release)
 {
-    if (!e || e->off || dm.dropdown || dm.editing || !dm_room.host || dm.map_type != DmMapProcedural) {
+    if (!e || e->off || dm.dropdown || dm.editing || !dm_room.host || (!dm.picker.open && dm.map_type != DmMapProcedural)) {
         dm.slider_side = 0;
         return;
     }
     const float inset = e->px*.65f;
     const float width = max(1.f,e->r.x1-e->r.x0-2*inset);
     const float fraction = max(0.f,min(1.f,(x-e->r.x0-inset)/width));
+    if (dm.picker.open) {
+        const int view = (int)roundf(fraction*(DmvCount-1));
+        if (view != dm.picker.view) {
+            dm.picker.view = view;
+            dm.picker.first = 0;
+            fm_changed();
+        }
+        return;
+    }
     dm.slider_side = DmMinSide + (int)roundf(fraction*(DmMaxSide-DmMinSide));
     if (release) {
         if (dm.slider_side != dm_room.board.side)
@@ -284,6 +286,11 @@ static void dm_process_touch(void)
     for (int i = p->n-1; i >= p->first_input; --i) {
         const struct FmEl *e = &p->el[i];
         if (e->id != dm_touch.id || e->off) continue;
+        if (dm.picker.open) {
+            dm_picker_click(e->id,dm_touch.x,dm_touch.y);
+            fm_changed();
+            return;
+        }
         struct GuiButton fake = {0};
         fake.content.lval = e->id;
         fm_click(&fake);
@@ -316,9 +323,13 @@ static void dm_front_tick(void)
     }
     dm_process_touch();
     if (!dm.home || dm_room.active) return;
+    if (dm.picker.open && dm.picker.selected >= 0) {
+        dm_picker_tick();
+        return;
+    }
     const int x = GetMouseX(), y = GetMouseY();
     if (wheel_scrolled_up || wheel_scrolled_down) {
-        if (dm.list.limit && (dm.dropdown || dm.editing || dm_contains(dm.list.area,x,y)))
+        if (dm.list.limit && (dm.dropdown || dm.editing || dm.picker.open || dm_contains(dm.list.area,x,y)))
             dm_scroll_to(dm.list.first+(wheel_scrolled_up ? -1 : 1));
         wheel_scrolled_up = wheel_scrolled_down = false;
     }
@@ -358,13 +369,14 @@ static void dm_front_tick(void)
     if (lbKeyOn[KC_ESCAPE] || right_button_clicked) {
         lbKeyOn[KC_ESCAPE] = right_button_clicked = 0;
         if (dm.dropdown) dm.dropdown = 0;
+        else if (dm.picker.open) dm_picker_click(FmI_DmBack,x,y);
         else if (dm.editing) dm_option_action(FmI_DmCancel);
         else if (dm.open) dm_action(FmI_DmBack);
         else dm_close_home();
         fm_changed();
         return;
     }
-    if (dm.open && !dm.editing && !dm.dropdown && dm_room.roster.count) {
+    if (dm.open && !dm.picker.open && !dm.editing && !dm.dropdown && dm_room.roster.count) {
         if (lbKeyOn[KC_RETURN] || lbKeyOn[KC_NUMPADENTER]) {
             lbKeyOn[KC_RETURN] = lbKeyOn[KC_NUMPADENTER] = 0;
             fm_focus(FmI_Chat);
@@ -388,10 +400,37 @@ static void dm_well(struct UiCanvas *c, const struct UmStyle *st, float x0, floa
         um_well(c,st,x0,y0,x1,y1,dm_corner());
 }
 
+static void dm_paint_pixels(struct UiCanvas *c, float x, float y, float side, int slabs,
+    const uint8_t *pixels, const uint8_t (*palette)[3])
+{
+    if ((!palette && !engine_palette) || slabs <= 0) return;
+    const float unit = side/slabs;
+    UiColour rgba[256] = {0};
+    TbPixel indexed[256];
+    for (int row = 0; row < slabs; ++row) {
+        const uint8_t *line = pixels+row*slabs;
+        const int top = roundf(y+row*unit), bottom = roundf(y+(row+1)*unit);
+        for (int i = 0, j; i < slabs; i = j) {
+            const uint8_t col = line[i];
+            for (j = i+1; j < slabs && line[j] == col; ++j) {}
+            const int left = roundf(x+i*unit), right = roundf(x+j*unit);
+            if (left >= right || top >= bottom) continue;
+            if (!rgba[col]) {
+                const uint8_t *rgb = palette ? palette[col] : engine_palette+3*col;
+                const int range = palette ? 255 : 63;
+                rgba[col] = UIC(rgb[0]*255/range,rgb[1]*255/range,rgb[2]*255/range,255);
+                if (!c) indexed[col] = LbPaletteFindColour(frontend_palette,
+                    rgb[0]*63/range,rgb[1]*63/range,rgb[2]*63/range);
+            }
+            if (c) ui_fill_rrect(c,left,top,right,bottom,0,rgba[col],rgba[col],false);
+            else LbDrawBox(left,top,right-left,bottom-top,indexed[col]);
+        }
+    }
+}
+
 static void dm_paint(struct UiCanvas *c, float x, float y, float side)
 {
     const struct DmBoard *b = &dm_room.board;
-    const float unit = side / max(1,b->side);
     if (c) {
         const float radius = dm_corner(), edge = ceilf(radius*.4f);
         ui_fill_rrect(c,x-edge,y-edge,x+side+edge,y+side+edge,radius,UM_GOLD,UM_GOLD,false);
@@ -400,25 +439,7 @@ static void dm_paint(struct UiCanvas *c, float x, float y, float side)
     if (!dm_preview_layout(&arena) || !engine_palette) return;
     static uint8_t pixels[DmMaxSide*DmMaxSide];
     parchment_dm_preview(&arena,pixels);
-    UiColour rgba[256] = {0};
-    TbPixel indexed[256];
-    for (int row = 0; row < b->side; ++row) {
-        const uint8_t *line = pixels+row*b->side;
-        const int top = roundf(y+row*unit), bottom = roundf(y+(row+1)*unit);
-        for (int i = 0, j; i < b->side; i = j) {
-            const uint8_t col = line[i];
-            for (j = i+1; j < b->side && line[j] == col; ++j) {}
-            const int left = roundf(x+i*unit), right = roundf(x+j*unit);
-            if (left >= right || top >= bottom) continue;
-            if (!rgba[col]) {
-                const uint8_t *rgb = engine_palette+3*col;
-                rgba[col] = UIC(rgb[0]*255/63,rgb[1]*255/63,rgb[2]*255/63,255);
-                if (!c) indexed[col] = LbPaletteFindColour(frontend_palette,rgb[0],rgb[1],rgb[2]);
-            }
-            if (c) ui_fill_rrect(c,left,top,right,bottom,0,rgba[col],rgba[col],false);
-            else LbDrawBox(left,top,right-left,bottom-top,indexed[col]);
-        }
-    }
+    dm_paint_pixels(c,x,y,side,b->side,pixels,NULL);
 }
 
 static void dm_disc(struct UiCanvas *c, float x, float y, float radius, int index)
@@ -455,17 +476,20 @@ static void dm_scrollbar(struct FmPage *p, struct FmBox area, float width, float
     fm_add(p,FmK_DmCell,0,area.x1-width+inset,dm.list.thumb,area.x1-inset,dm.list.thumb+thumb_h,0,NULL)->style = DmCell_Thumb;
 }
 
-static void dm_arrow(struct UiCanvas *c, float x, float y, float h)
+static void dm_arrow(struct UiCanvas *c, float x, float y, float h, TbBool up)
 {
     const float a = max(1.0f,h*.065f);
     if (c) {
         const float cx = x-5.5f*a, cy = y+h*.5f;
-        const float pts[] = {cx-2.5f*a,cy-1.25f*a, cx+2.5f*a,cy-1.25f*a, cx,cy+1.75f*a};
+        const float d = up ? -a : a;
+        const float pts[] = {cx-2.5f*a,cy-1.25f*d, cx+2.5f*a,cy-1.25f*d, cx,cy+1.75f*d};
         const int count = 3;
         ui_fill_path(c,pts,&count,1,UM_GOLD_HI);
     } else {
-        for (int j = 0; j < 3; ++j)
-            dm_rect(NULL,x-(8-j)*a,y+h*.44f+j*a,x-(3+j)*a,y+h*.44f+(j+1)*a,7);
+        for (int j = 0; j < 3; ++j) {
+            const float line = y+h*.44f+(up ? 2-j : j)*a;
+            dm_rect(NULL,x-(8-j)*a,line,x-(3+j)*a,line+a,7);
+        }
     }
 }
 
@@ -555,16 +579,20 @@ static void dm_cell(struct UiCanvas *c, const struct FmEl *e, float x, float y, 
         if (e->id == FmI_DmSize) {
             const float l = x+e->px*.65f, r = x+w-e->px*.65f;
             const int side = dm.slider_side ? dm.slider_side : dm_room.board.side;
-            const float t = max(0.f,min(1.f,(float)(side-DmMinSide)/(DmMaxSide-DmMinSide)));
+            const float t = dm.picker.open ? (float)dm.picker.view/(DmvCount-1) :
+                max(0.f,min(1.f,(float)(side-DmMinSide)/(DmMaxSide-DmMinSide)));
             const float handle = l+(r-l)*t, line = y+h*.78f, thick = max(1.f,h*.025f);
             const int colour = e->off ? DmDisabled : 7;
             dm_cell_text(c,l,y,r-l,h*.62f,min(e->px,h*.46f),1,e->off ? DmDisabled : ink,e->text);
             dm_rect(c,l,line-thick,r,line+thick,5);
             dm_rect(c,l,line-thick,handle,line+thick,colour);
+            if (dm.picker.open)
+                for (int i = 0; i < DmvCount; ++i)
+                    dm_disc(c,l+(r-l)*i/(DmvCount-1),line,h*.06f,i <= dm.picker.view ? 7 : 5);
             dm_disc(c,handle,line,h*.125f,colour);
             return;
         }
-        if (!e->off && e->id && !option) dm_arrow(c,x+w,y,h);
+        if (!e->off && e->id && !option) dm_arrow(c,x+w,y,h,dm.picker.open && !dm.picker.reverse);
         if (e->style >= DmCell_Swatch) {
             const int index = DmSeatBase+e->style-DmCell_Swatch;
             float l = x+inset, right = x+w-(option ? inset : arrow);
@@ -648,6 +676,8 @@ static void dm_seed_controls(struct FmPage *p, float x, float y, float width, fl
 
 static void dm_dropdown_layout(struct FmPage *p, struct FmBox box);
 
+#include "front_dm_maps.inc"
+
 static void dm_layout(struct FmPage *p)
 {
     struct FmBox box;
@@ -656,6 +686,11 @@ static void dm_layout(struct FmPage *p)
     fm_safe(&box);
     const float sw = box.x1-box.x0, sh = box.y1-box.y0;
     dm.list = (struct DmList){0};
+    if (dm.picker.open) {
+        dm_picker_layout(p,box);
+        if (dm.dropdown) dm_dropdown_layout(p,box);
+        return;
+    }
     if (dm.editing) {
         /* 600 by 370 with a ten-unit inset. Use more of small screens. */
         const float a = min(min(sw/620,sh/390),max(1.45f,min(sw/930,sh/525)));
@@ -915,9 +950,10 @@ static void dm_dropdown_layout(struct FmPage *p, struct FmBox box)
     case DropType: items[count++] = world_text("Procedural"); items[count++] = world_text("Custom"); items[count++] = world_text("Seed"); break;
     case DropBiome: for (int i = 0; i <= WgB_COUNT; ++i) items[count++] = dm_biome_label(i); anchor = FmI_Biome; break;
     case DropAI: for (int i = 0; i < 3; ++i) items[count++] = dm_role(i); anchor = FmI_DmRole; break;
-    case DropMaps:
-        anchor = FmI_SelectMap;
-        count = dm.map_count;
+    case DropSort:
+        anchor = FmI_DmRole;
+        count = DmsCount;
+        for (int i = 0; i < count; ++i) items[i] = world_text(dm_sorts[i]);
         break;
     }
     const struct FmEl *trigger = fm_find(p,anchor);
@@ -937,7 +973,7 @@ static void dm_dropdown_layout(struct FmPage *p, struct FmBox box)
     const float list_h = visible*stride-sep;
     const float popup_h = 2*inset+list_h;
     const float gutter_w = visible < count ? 20*scale : 0;
-    const float pw = (dm.dropdown == DropMaps ? 335 : max(124.f,(trigger->r.x1-trigger->r.x0)/u-2*pad))*scale;
+    const float pw = max(124.f*scale,((trigger->r.x1-trigger->r.x0)/u-2*pad)*(dm.picker.open ? 1.f : scale));
     const float full_w = pw+2*inset+gutter_w;
     const float px = min((trigger->r.x0-x)/u,width-full_w)+inset, py = top_y+inset;
     CELL(0,px-inset,top_y,full_w,popup_h,0,NULL,DmCell_Popup);
@@ -945,10 +981,11 @@ static void dm_dropdown_layout(struct FmPage *p, struct FmBox box)
     dm_scrollbar(p,list,16*scale*u,stride*u,count,visible,dm.offset);
     for (int i = 0; i < visible; ++i) {
         const int index = dm.offset+i;
-        const char *label = dm.dropdown == DropMaps ? dm_map_name(index) : items[index];
+        const char *label = items[index];
         struct FmEl *option = ADD(FmK_DmCell,FmI_Choice+i,px,py+i*stride,pw,item_h,14*scale,label);
         option->style = dm.dropdown == DropColour ? DmCell_Swatch+DmMaxRealms+index : DmCell_Choice;
         option->align = dm.dropdown == DropTeam || dm.dropdown >= DropOpenCount;
+        if (dm.dropdown == DropSort && index == dm.picker.sort) option->style = DmCell_Own;
         if (dm.dropdown == DropBulk) option->text2 = digits[index];
         option->off = dm.dropdown == DropSlot && index == 1 && dm_slot(dm.popup_slot) < 0 && r->count >= board->count;
     }

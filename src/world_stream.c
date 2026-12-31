@@ -7900,7 +7900,8 @@ static TbBool world_init_state(void)
             }
     }
     const int realms = dm_live_realms();
-    W.gen = realms ? wg_dm_world(W.seed, W.gen_version, &gen_opts, realms) :
+    // The rules snapshot is ready, but W.active stays false until generation succeeds.
+    W.gen = realms ? wg_dm_world(W.seed, W.gen_version, &gen_opts, realms, dm_rules_classic(&game.world_game_rules)) :
         wg_world_custom(W.seed, W.gen_version, &gen_opts);
     if (W.gen && realms && dm_room.active) {
         wg_dm_board(W.gen,&dm_room.board,&dm_room.arena,dm_room.humans);

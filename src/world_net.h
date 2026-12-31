@@ -69,6 +69,7 @@ extern TbBool world_list_server_from_cmdline;
 void wnet_menu_open(const char *player_name);
 void wnet_menu_close(void);
 void wnet_menu_poll(void);
+void wnet_menu_refresh(void);
 /** A line for the status bar: connecting, connected (with the name in use), or why not. */
 const char *wnet_menu_status(void);
 /** 0 connecting, 1 connected, 2 can't reach (trying again). */

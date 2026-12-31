@@ -1242,7 +1242,7 @@ static TngUpdateRet object_update_dungeon_heart(struct Thing *heartng)
         dungeon = get_players_num_dungeon(heartng->owner);
     }
 
-    const TbBool dm_heart = dm_match_active() && !dungeon_invalid(dungeon);
+    const TbBool dm_heart = dm_endless_active() && !dungeon_invalid(dungeon);
     if (heartng->health > 0 && (dm_heart || game.conf.rules[heartng->owner].gameplay.dungeon_heart_heal_time != 0))
     {
         if (dm_heart)

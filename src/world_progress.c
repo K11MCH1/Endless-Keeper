@@ -577,7 +577,7 @@ static TbBool kit_power(const char *name)
 
 static void update_portal_creatures(PlayerNumber p, TbBool init);
 
-/** Deathmatch: the player's Library research list, in the approved level 1-5 order. Only enabled items marked as
+/** Endless Deathmatch: the player's Library research list, in the approved level 1-5 order. Only enabled items marked as
  *  researched are added; fixed rooms and Unlocked items are already available. Traps and doors are opened by the
  *  Library here (the Workshop still makes and levels them). */
 static void dm_build_research_list(PlayerNumber plyr_idx, struct Dungeon *dungeon)
@@ -665,7 +665,9 @@ static void apply_rule_items(PlayerNumber plyr_idx)
             off++;
             continue;
         }
-        switch (world_rules_item_how(k))
+        // Classic enables manufacture without a Library project or a free crate.
+        const TbBool workshop = it->kind == WgrI_Door || it->kind == WgrI_Trap;
+        switch (workshop && dm_classic_active() ? WgrH_Researched : world_rules_item_how(k))
         {
         case WgrH_Unlocked:
             switch (it->kind)
@@ -687,13 +689,13 @@ static void apply_rule_items(PlayerNumber plyr_idx)
             case WgrI_Room: if ((dungeon->room_buildable[id] & 1) == 0) dungeon->room_resrchable[id] = 1; break;
             case WgrI_Spell: if (dungeon->magic_level[id] == 0) dungeon->magic_resrchable[id] = 1; break;
             case WgrI_Trap:
-                if (dm_match_active())
+                if (dm_endless_active())
                     dungeon->mnfct_info.trap_build_flags[id] &= ~MnfBldF_Manufacturable;
                 else
                     set_trap_buildable_and_add_to_amount(plyr_idx, id, 1, 0);
                 break;
             case WgrI_Door:
-                if (dm_match_active())
+                if (dm_endless_active())
                     dungeon->mnfct_info.door_build_flags[id] &= ~MnfBldF_Manufacturable;
                 else
                     set_door_buildable_and_add_to_amount(plyr_idx, id, 1, 0);
@@ -708,8 +710,20 @@ static void apply_rule_items(PlayerNumber plyr_idx)
     if (off + had + open > 0)
         SYNCLOG("World progress: the world's Game Rules give player %d %d items, open %d to research, switch %d off",
             (int)plyr_idx, had, open, off);
-    if (dm_match_active())
+    if (dm_endless_active())
         dm_build_research_list(plyr_idx, dungeon);
+    else if (dm_classic_active())
+    {
+        // rules.cfg was read before players_extend(). Give later seats the same
+        // definitions, leaving progress and availability local to each dungeon.
+        if (plyr_idx >= STOCK_PLAYERS_COUNT)
+        {
+            const struct Dungeon *defaults = get_dungeon(PLAYER0);
+            dungeon->research_num = defaults->research_num;
+            memcpy(dungeon->research, defaults->research, sizeof(dungeon->research));
+        }
+        dungeon->current_research_idx = get_next_research_item(dungeon);
+    }
 }
 
 static void apply_kit(PlayerNumber plyr_idx)
@@ -1923,7 +1937,7 @@ static const int wrl_window_doors[] = {22, 23, 24, 25, 26};
 
 TbBool world_dm_research_is_paid(PlayerNumber plyr_idx)
 {
-    if (!dm_match_active() || dm_classic_active())
+    if (!dm_endless_active())
         return true;
     const struct Dungeon *dungeon = get_players_num_dungeon(plyr_idx);
     if (dungeon_invalid(dungeon) || (dungeon->current_research_idx < 0))
@@ -1948,7 +1962,7 @@ const struct DmResearchInfo *world_dm_research_info(const struct ResearchVal *rv
 
 TbBool world_dm_research_pay(PlayerNumber plyr_idx)
 {
-    if (!dm_match_active() || dm_classic_active())
+    if (!dm_endless_active())
         return true;
     struct Dungeon *dungeon = get_players_num_dungeon(plyr_idx);
     if (dungeon_invalid(dungeon) || (dungeon->current_research_idx < 0))
@@ -3718,8 +3732,8 @@ TbBool world_progress_keeps_captured_spell(PlayerNumber plyr_idx, PowerKind pwki
 
 TbBool world_progress_book_teaches(PlayerNumber plyr_idx, PowerKind pwkind)
 {
-    if (dm_match_active())
-        return false; /* Deathmatch: spell books do not teach spells */
+    if (dm_endless_active())
+        return false; /* Endless Deathmatch: spell books do not teach spells */
     if (!world_progress_books_active() || !world_player_is_human(plyr_idx))
         return true;
     const struct Dungeon *dungeon = get_players_num_dungeon(plyr_idx);
