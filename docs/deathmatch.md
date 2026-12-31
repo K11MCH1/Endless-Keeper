@@ -76,9 +76,36 @@ Choose **Procedural** to adjust the **Map size** slider and **Biome**. The slide
 
 To reuse a seed, first choose the map size and biome in **Procedural**. Switch **Map Type** to **Seed** to lock those settings. Enter up to eight digits from 1 to 99999999 and select **Generate** or press Enter. Everyone sees the new map with its seed underneath. Switching directly from **Custom** to **Seed** uses 170 slabs and a random biome.
 
-For a custom arena, place a file in the game's `multiplayer` directory or one directory below it. Choose **Custom → Select map**. Only the host needs the file. The lobby sends a compressed, full-resolution copy of the terrain. Joining players verify it against the host's map checksum and reuse it at launch. When only the older reduced preview arrives, the loading screen still downloads and verifies any missing arena. The cache contains terrain and Heart positions and holds up to sixteen arenas.
+### Custom map browser
 
-* A `.dmap` file is a square text grid, 4 to 13 characters per side. Each character represents a 16 × 16 slab chunk. Include between 2 and 16 Hearts. The examples include four starts on [The Crossing](../multiplayer/deathmatch/The%20Crossing.dmap) and 16 on [The Crucible](../multiplayer/deathmatch/The%20Crucible.dmap).
+The host opens **Custom → Select map**. Each thumbnail uses the playable terrain, including resources, portals and every possible Heart. Gold is yellow, gems are turquoise, portals are magenta, water is blue and lava is orange. A matching KeeperFX `.own` file supplies each Heart's original dungeon colour. Otherwise the thumbnail uses start order. These colours travel with downloaded maps and leave the lobby's player choices unchanged. The player count comes from the actual starting points. Hover to highlight a map. Choose a map with enough starts for the current players and AI to return to the lobby and update everyone's preview. **Back** leaves the selection unchanged.
+
+| Tab | Where the game looks |
+| --- | --- |
+| Classic Maps | `multiplayer/classic` and `multiplayer/original` |
+| Community Maps | `multiplayer/community`, loose files under `multiplayer` and other packs one folder deep |
+| Developer's Maps | `multiplayer/developer`, plus the two bundled maps in older `multiplayer/deathmatch` installations |
+| Favorites | Starred maps from the three sources, saved locally in `deathmatch-favorites.bin` |
+
+Click or tap the star in the upper right of a card to add or remove a favorite. A filled yellow star marks a favorite when the pointer moves away. The **View** slider has eight stops, left to right, for **Extra large icons**, **Large icons**, **Medium icons**, **Small icons**, **List**, **Details**, **Tiles** and **Content**. It starts at Large icons. **Sort** orders by player count, name, author or creation date. Choose the same field again to reverse the order. Scroll with the wheel, a swipe or the scrollbar.
+
+Only the host needs the original map. The lobby sends full-resolution terrain and the map information. If a guest has only the older reduced preview, loading retrieves any missing terrain. At launch the guest saves a verified copy of a missing custom map in its source directory as `arena-<checksum>.dmboard`. Developer maps stay in `multiplayer/developer`. Hosts without a source tag default to Community Maps. The downloaded board contains terrain, starts and plain display metadata. It can be hosted again and survives eviction from the temporary match cache.
+
+### Map files
+
+Put a UTF-8 `.lof` file next to an arena with the same base name to supply **Details**. Dates sort best in YYYY-MM-DD format. The game looks for `DESCRIPTION_` followed by its three-letter language code and falls back to `DESCRIPTION`. Missing fields show a dash or a localized absence message. The original author's name travels with the map.
+
+```ini
+NAME_TEXT = Crystal Lake
+AUTHOR = Map Maker
+VERSION = 1.2
+DATE = 2026-01-01
+UPDATED = 2026-01-03
+DESCRIPTION = Four dungeons face each other across a lake.
+DESCRIPTION_SPA = Cuatro mazmorras se enfrentan a orillas de un lago.
+```
+
+* A `.dmap` file is a square text grid, 4 to 13 characters per side. Each character represents a 16 × 16 slab chunk. Include between 2 and 16 Hearts. The examples include four starts on [The Crossing](../multiplayer/developer/The%20Crossing.dmap) and 16 on [The Crucible](../multiplayer/developer/The%20Crucible.dmap).
 * An unpacked KeeperFX `.slb` can supply a square terrain grid from 32 to 208 slabs per side. Store each slab as a little-endian 16-bit value. Deathmatch centres the map on a chunk grid and snaps the 3 × 3 Heart rooms to chunk centres. Two starts cannot share a chunk. Terrain includes rock, gold, dense gold, gems, path, earth, water, lava and portal slabs. Deathmatch supplies the dungeons, workers and economy. Custom scripts, units and room layouts are not imported.
 
 | Character | Terrain |
@@ -95,7 +122,7 @@ For a custom arena, place a file in the game's `multiplayer` directory or one di
 
 ## Implementation map
 
-* `front_main.c`, `front_deathmatch.inc`, `front_dm_board.inc` and `front_dm_options.inc` handle navigation, input, layout and the rules draft.
+* `front_main.c`, `front_deathmatch.inc`, `front_dm_board.inc`, `front_dm_maps.inc` and `front_dm_options.inc` handle navigation, input, layout and the rules draft.
 * `dm_lobby.c` owns roster revisions, chat delivery, per-player reservations and the loading barrier. The slot is the host's stable row identifier. A seat is an index in the compact roster. Only the frozen roster maps seats to engine player numbers.
 * `dm_maps.c`, `world_dm_arena.inc` and `world_gen.c` share the preview terrain and start positions. `world_stream.c` binds Hearts and establishes ownership and alliances.
 * `world_loading.c`, `net_lobby.c`, `net_spectator.c` and `net_state.c` handle the transition into the running world. The server keeps exchanging packets at turn two until all seated clients have applied their first world state.

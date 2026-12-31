@@ -241,7 +241,9 @@ static TbBool dm_loading_draw(void)
         ui_fill_rrect(c,0,0,sw,sh,0,UIC(32,18,14,255),UIC(9,6,10,255),true);
         ui_text_box(c,UiF_Head,24*u,0,y0,sw,38*u,1,UM_GOLD,0,true,world_text("Deathmatch"));
         char phase[140];
-        if (dm_room.download >= 0 && dm_room.download < 100)
+        if (dm_room.download == 100)
+            snprintf(phase,sizeof(phase),"%s",world_text("Map downloaded"));
+        else if (dm_room.download >= 0 && dm_room.download < 100)
             snprintf(phase,sizeof(phase),world_text("Downloading map... %d%%"),dm_room.download);
         else snprintf(phase,sizeof(phase),"%s",world_text("Loading..."));
         ui_text_box(c,UiF_Body,12*u,0,y0+35*u,sw,18*u,1,UM_SOFT,0,false,phase);

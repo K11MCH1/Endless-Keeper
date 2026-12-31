@@ -58,13 +58,12 @@ static struct {
 } link_dm;
 static struct DmRoster *const roster = &dm_room.roster;
 
-enum { Hello = 1, Board, Snapshot, Claim, Talk, Launch, Progress, Play, Abort, Rules, Fetch, Terrain, Resume, Refused, Backup, Stored, Deputy, Challenge, Reclaim, BoardDetail };
+enum { Hello = 1, Board, Snapshot, Claim, Talk, Launch, Progress, Play, Abort, Rules, Fetch, Terrain, Resume, Refused, Backup, Stored, Deputy, Challenge, Reclaim, BoardDetail, MapGroup, MapMetadata };
 #define DM_PROTOCOL 0x444d0006
 /* Wire types contain only fixed-width fields. All supported game targets are little endian. */
 struct DmRequest { uint32_t revision; uint8_t cmd, seat, value, pad; };
 struct DmMessage { uint8_t channel; char line[DmChatLen+24]; };
 
-static TbBool valid_board(const struct DmBoard *b);
 static void receive_backup(const uint8_t *data, size_t size);
 static void send_backup(void);
 
@@ -114,6 +113,10 @@ static void send_preview(ENetPeer *peer)
         for (int x = 0; x < 40; ++x)
             p.tiles[y*40+x] = b->ground[(y*b->side/40)*b->side+x*b->side/40];
     send_to(peer,Board,&p,sizeof(p));
+    if (roster->map_type == DmMapCustom) {
+        send_to(peer,MapGroup,&dm_room.map_group,1);
+        send_to(peer,MapMetadata,&dm_room.map_meta,sizeof(dm_room.map_meta));
+    }
     size_t size = kfx_zlib_bound(sizeof(b->ground));
     uint8_t *data = malloc(size);
     if (data && kfx_zlib_compress(data,&size,b->ground,sizeof(b->ground),1))
@@ -143,7 +146,7 @@ static void save_preferences(void)
     pref.side = dm_room.board.side;
     pref.biome = dm_room.board.biome;
     pref.rules = dm_room.rules;
-    SDL_strlcpy(pref.map,roster->map,sizeof(pref.map));
+    if (roster->map_type == DmMapCustom) dm_map_key(pref.map,sizeof(pref.map));
     for (int i = 0; i < roster->count; ++i) {
         const struct DmMember *m = &roster->member[i];
         if (i && !m->bot) continue;
@@ -460,7 +463,7 @@ static struct Reservation saved_seat(uint64_t issue)
 
 static TbBool matches_preview(const struct DmBoard *b)
 {
-    return valid_board(b) && SDL_crc32(0,b,sizeof(*b)) == link_dm.map_id &&
+    return dm_valid_board(b) && SDL_crc32(0,b,sizeof(*b)) == link_dm.map_id &&
         !memcmp(b,link_dm.previous_header,sizeof(link_dm.previous_header));
 }
 
@@ -534,6 +537,15 @@ TbBool dm_preview_layout(struct DmArena *arena)
     return true;
 }
 
+/* Both the lossless lobby preview and the older loading transfer can
+ * supply a map. Publish only the verified board when the game starts. */
+static void keep_received_map(void)
+{
+    if (roster->map_type == DmMapCustom && !dm_room.board.inset &&
+        safe_text(roster->map,sizeof(roster->map)) && dm_store_received_map())
+        dm_room.download = 100;
+}
+
 static void freeze_layout(void)
 {
     seat_layout(roster,&dm_room.board,&dm_room.arena);
@@ -553,6 +565,7 @@ static void freeze_layout(void)
         link_dm.received = 0;
         send_to(link_dm.peer[0],Fetch,NULL,0);
     }
+    if (!dm_room.host && dm_room.download < 0) keep_received_map();
     world_loading_start(true);
 }
 
@@ -727,9 +740,7 @@ static void load_preferences(void)
     }
     roster->map_type = pref.type;
     if (pref.type == DmMapCustom) {
-        const int count = dm_list_maps();
-        for (int i = 0; i < count; ++i)
-            if (!strcmp(pref.map,dm_map_name(i)) && dm_select_map(i)) break;
+        dm_restore_map(pref.map);
     } else {
         dm_generate_board(pref.side,pref.biome,pref.seed);
     }
@@ -853,7 +864,7 @@ static void on_request(ENetPeer *peer, int type, const uint8_t *p, size_t n)
     }
 }
 
-static TbBool valid_board(const struct DmBoard *b)
+TbBool dm_valid_board(const struct DmBoard *b)
 {
     if (b->side < 32 || b->side > DmMaxSide || b->count < 2 ||
         b->count > DmSeatLimit || b->biome > WgB_COUNT) return false;
@@ -891,15 +902,23 @@ static void on_host(int type, const uint8_t *p, size_t n)
         struct DmBoard b = {0};
         memcpy(&info,p,n);
         memcpy(&b,info.header,sizeof(info.header));
-        if (!valid_board(&b)) { dm_room.failed = true; return; }
+        if (!dm_valid_board(&b)) { dm_room.failed = true; return; }
         for (int y = 0; y < b.side; ++y)
             for (int x = 0; x < b.side; ++x)
                 b.ground[y*b.side+x] = info.tiles[y*40/b.side*40+x*40/b.side];
-        if (!valid_board(&b)) { dm_room.failed = true; return; }
+        if (!dm_valid_board(&b)) { dm_room.failed = true; return; }
         memcpy(link_dm.previous_header,info.header,sizeof(info.header));
         link_dm.map_id = info.checksum;
         dm_room.detailed = false;
+        memset(&dm_room.map_meta,0,sizeof(dm_room.map_meta));
+        dm_room.map_group = DmCommunityMaps; /* Earlier hosts have no source tag. */
         dm_room.board = b;
+    } else if (type == MapGroup && !dm_room.active && n == 1 && *p < DmFavorites) {
+        dm_room.map_group = *p;
+    } else if (type == MapMetadata && !dm_room.active && n == sizeof(dm_room.map_meta)) {
+        struct DmMapMetadata meta;
+        memcpy(&meta,p,sizeof(meta));
+        if (dm_valid_metadata(&meta)) dm_room.map_meta = meta;
     } else if (type == BoardDetail && !dm_room.active && dm_room.board.side) {
         struct DmBoard b = dm_room.board;
         size_t size = 0;
@@ -918,6 +937,7 @@ static void on_host(int type, const uint8_t *p, size_t n)
         if (dm_room.download == 100) {
             if (!matches_preview(&dm_room.board)) { dm_room.failed = true; return; }
             cached_map(true);
+            keep_received_map();
             SYNCLOG("Deathmatch: downloaded and verified %d arena bytes",link_dm.received);
         }
     } else if (type == Backup && dm_room.active) {

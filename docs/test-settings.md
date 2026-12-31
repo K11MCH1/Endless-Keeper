@@ -14,6 +14,12 @@ Use disposable game data and an isolated network for multiplayer checks.
 
 Insert `b128,v234,v15,v3,v234,v120,v235,b129,v3,` before claiming a Heart. The outside tap (`v15`) over the visibility checkbox should dismiss the list and leave Endless and visibility on. The second report should show Classic and visibility off. Run again with the test settings switch enabled in both processes and check the first `v3` in a fresh lobby before changing any settings.
 
+For the host map browser, use `KFX_DM_OFFLINE=1` with `KFX_WORLD_MENU=t250,s41,b157,b254,b138,v35,v18,v17,b139,v18` on a fresh profile with both developer maps. Check that Details shows the map information and that tapping a star keeps the browser open. Reopen Favorites after restarting, then use `v261,t500,v18` to select its first card. The report should show a closed browser and the selected map. A two-process check should also verify that a new map reappears in the guest's correct source tab after loading.
+
+* `b254` opens Select map. `b136` through `b139` pick Classic, Community, Developer's and Favorites. `b125` goes back.
+* `v30` through `v37` drag the view slider to each stop in order. `b122,b21` sorts by name. Repeat to reverse the direction.
+* `v17` taps the first visible star. `v19` and `v20` hover the star and its card. `v18` reports the browser state, counts, scroll position and active board.
+
 To check the map controls, insert `v3,v12,v3,v353,v120,v3,v12,v3,v13,v3,v353,v122,v12,v3,` before the first Heart tap. Verify that Custom keeps the map's own size, Procedural starts at 170 and reaches 152 and 208, and Seed stays at 208 until the host returns to Procedural. Generate a valid seed before starting.
 
 For a seeded check, insert `v353,v122,v258,v10,v3,v8,v259,v3,b128,b155,b156,b137,v7,v9,v11,b129,v3,` immediately before the first Heart tap. Check that the invalid input keeps the existing preview, Generate publishes seed 12345678, the Creatures scrollbar reaches the last row, and the launch uses Friendly Fire on and Computer Assist off.

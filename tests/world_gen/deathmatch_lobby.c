@@ -2,6 +2,7 @@
  * Use the actual wire messages with fifteen independent client sockets.
  * The game renderer, map generation and game networking stay out of this test. */
 #include "../../src/dm_lobby.c"
+#include "../../src/dm_maps.c"
 #include <assert.h>
 
 #include <unistd.h>
@@ -27,7 +28,7 @@ int LbSyncLog(const char *format, ...) { return 0; }
 struct PlayerInfo *get_player_f(PlayerNumber idx,const char *name) { return NULL; }
 NetUserId get_player_primary_user(const struct PlayerInfo *player) { return -1; }
 const char *save_folder_file(const char *name, char *buf, size_t size) {
-    if (!strncmp(name,"deathmatch-settings.",20)) snprintf(buf,size,"%s/%s",test_dir,name);
+    if (!strncmp(name,"deathmatch-settings.",20) || !strncmp(name,"deathmatch-favorites.",21)) snprintf(buf,size,"%s/%s",test_dir,name);
     else SDL_strlcpy(buf,"/dev/null",size);
     return buf;
 }
@@ -40,26 +41,99 @@ void netsec_random(void *data, size_t n)
     static uint8_t sequence;
     memset(data,++sequence,n); /* distinct deterministic test tickets */
 }
-int dm_list_maps(void) { return 0; }
-const char *dm_map_name(int i) { return ""; }
-TbBool dm_select_map(int i) { return false; }
-TbBool dm_default_board(void) { return false; }
-TbBool dm_generate_board(int side, int biome, uint32_t seed)
+void wg_dm_border(struct DmBoard *b, unsigned seed) { b->ground[0] = WgS_Rock; }
+void wg_dm_generate(struct DmBoard *b, unsigned seed)
 {
-    dm_room.board.side = side;
-    dm_room.board.inset = 4 + (side-8)%WG_CHUNK/2;
-    dm_room.board.biome = biome;
+    b->inset = 4 + (b->side-8)%WG_CHUNK/2;
     /* These adjacent slabs disappear in the old 40x40 sample. */
-    dm_room.board.ground[side+1] = WgS_Gems;
-    dm_room.board.ground[side+2] = WgS_Portal;
-    dm_room.board.count = DmMaxRealms;
+    b->ground[b->side+1] = WgS_Gems;
+    b->ground[b->side+2] = WgS_Portal;
+    b->count = DmMaxRealms;
     for (int i = 0; i < DmMaxRealms; ++i) {
-        dm_room.board.x[i] = i%DmFamilies;
-        dm_room.board.y[i] = i/DmFamilies;
+        b->x[i] = i%DmFamilies;
+        b->y[i] = i/DmFamilies;
     }
-    dm_room.roster.seed = seed;
-    dm_changed(true);
-    return true;
+}
+
+static void test_start_colours(void)
+{
+    enum { side = 32, pitch = 3*side+1 };
+    uint8_t slabs[side*side*2] = {0}, owners[pitch*pitch] = {0};
+    // Heart order is unrelated to the player IDs or the chunk centres.
+    for (int y = 4; y <= 6; ++y)
+        for (int x = 4; x <= 6; ++x) {
+            slabs[2*(y*side+x)] = SlbT_DUNGHEART;
+            slabs[2*(y*side+x+16)] = SlbT_DUNGHEART;
+        }
+    owners[16*pitch+16] = 4;
+    owners[16*pitch+64] = 2;
+    assert(SDL_SaveFile("multiplayer/classic/owners.slb",slabs,sizeof(slabs)));
+    assert(SDL_SaveFile("multiplayer/classic/owners.own",owners,sizeof(owners)));
+    assert(dm_list_maps() == 1);
+    const struct DmMapMetadata *meta = &dm_map_info(0)->meta;
+    assert(meta->start_colour[0] == 8 && meta->start_colour[1] == 3);
+    struct DmMapMetadata bad = *meta;
+    bad.start_colour[1] = 255;
+    assert(!dm_valid_metadata(&bad));
+    assert(!remove("multiplayer/classic/owners.own") && dm_list_maps() == 1);
+    assert(!dm_map_info(0)->meta.start_colour[0]);
+    assert(!remove("multiplayer/classic/owners.slb"));
+}
+
+static void test_map_library(void)
+{
+    const char *grid = "H..H\n.g*.\n.p..\nH..H\n";
+    const char *meta = "NAME_TEXT = Crystal Lake\nPLAYERS = 8\nAUTHOR = Map Maker\nDATE = 2026-01-01\nVERSION = 1.2\nUPDATED = 2026-01-03\nDESCRIPTION = Lake\nDESCRIPTION_SPA = Lago\n";
+    assert(SDL_CreateDirectory("multiplayer/classic"));
+    test_start_colours();
+    assert(SDL_SaveFile("multiplayer/classic/map001.dmap",grid,strlen(grid)));
+    assert(SDL_SaveFile("multiplayer/classic/map001.lof",meta,strlen(meta)));
+    assert(dm_browse_maps() == 1);
+    SDL_PathInfo dir;
+    assert(SDL_GetPathInfo("multiplayer/community",&dir) && dir.type == SDL_PATHTYPE_DIRECTORY);
+    assert(SDL_GetPathInfo("multiplayer/developer",&dir) && dir.type == SDL_PATHTYPE_DIRECTORY);
+    assert(!strcmp(dm_map_info(0)->name,"Crystal Lake"));
+    assert(dm_map_info(0)->group == DmClassicMaps && dm_map_info(0)->players == 4);
+    dm_room.host = true;
+    assert(dm_toggle_favorite(0) && dm_list_maps() == 1 && dm_map_info(0)->favorite);
+    assert(dm_toggle_favorite(0) && !dm_map_info(0)->favorite);
+    assert(!remove("deathmatch-favorites.bin"));
+    struct DmBoard expected;
+    assert(dm_read_board(0,&expected) && expected.ground[WG_CHUNK*expected.side+WG_CHUNK] == WgS_Gold);
+    assert(SDL_SaveFile("multiplayer/classic/map002.dmap",grid,strlen(grid)));
+    assert(dm_list_maps() == 2 && dm_toggle_favorite(0) && dm_map_info(0)->favorite && !dm_map_info(1)->favorite);
+    assert(dm_toggle_favorite(0) && !remove("deathmatch-favorites.bin"));
+    assert(!remove("multiplayer/classic/map002.dmap") && dm_list_maps() == 1);
+    dm_room.host = false;
+    dm_room.board = expected;
+    const struct DmMapMetadata *meta_source = &dm_map_info(0)->meta;
+    assert(!strcmp(meta_source->author,"Map Maker") && !strcmp(meta_source->version,"1.2"));
+    assert(!strcmp(meta_source->created,"2026-01-01") && !strcmp(meta_source->updated,"2026-01-03"));
+    struct DmMapMetadata remote = *meta_source;
+    remote.start_colour[0] = 3;
+    on_host(MapMetadata,(const uint8_t *)&remote,sizeof(remote));
+    SDL_strlcpy(roster->map,"../Untrusted title",sizeof(roster->map));
+    roster->map_type = DmMapCustom;
+    for (uint8_t group = DmCommunityMaps; group <= DmDeveloperMaps; ++group) {
+        on_host(MapGroup,&group,1);
+        assert(dm_room.map_group == group);
+        assert(dm_store_received_map() && !dm_store_received_map());
+        assert(dm_list_maps() == 2);
+        int copy = dm_map_info(0)->group == group ? 0 : 1;
+        assert(dm_map_info(copy)->group == group && !strcmp(dm_map_info(copy)->name,roster->map));
+        assert(dm_map_info(copy)->meta.start_colour[0] == 3);
+        assert(!strcmp(dm_map_description(&dm_map_info(copy)->meta,"spa"),"Lago"));
+        assert(!strcmp(dm_map_description(&dm_map_info(copy)->meta,"ger"),"Lake"));
+        struct DmBoard actual;
+        assert(dm_read_board(copy,&actual) && !memcmp(&actual,&expected,sizeof(actual)));
+        char path[128];
+        snprintf(path,sizeof(path),"%s/arena-%08x.dmboard",map_folders[group],(unsigned)board_id(&actual));
+        assert(!remove(path) && !rmdir(map_folders[group]));
+    }
+    memset(&dm_room,0,sizeof(dm_room));
+    assert(!remove("multiplayer/classic/map001.lof"));
+    assert(!remove("multiplayer/classic/map001.dmap"));
+    assert(!rmdir("multiplayer/classic") && !rmdir("multiplayer"));
 }
 
 static struct Client {
@@ -115,7 +189,8 @@ static void submit(struct Client *c, int cmd, int seat, int value)
 
 int main(void)
 {
-    assert(mkdtemp(test_dir));
+    assert(mkdtemp(test_dir) && !chdir(test_dir));
+    test_map_library();
     /* World List joins use the advertised port. Only a listener may request a mapping. */
     assert(!dm_connect("Guest","127.0.0.1",0));
     assert(!dm_connect("Guest","127.0.0.1",65536));
@@ -260,7 +335,7 @@ int main(void)
     assert(lobby_port == DmPort && renewals);
     dm_leave();
     assert(!lobby_port);
-    assert(!remove(path) && !rmdir(test_dir));
+    assert(!remove(path) && !chdir("/tmp") && !rmdir(test_dir));
     puts("Host preferences, 16 human seats, chat, permissions, Heart claims, readiness and reserved seat recovery passed");
     return 0;
 }
