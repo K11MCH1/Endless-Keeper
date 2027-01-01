@@ -348,7 +348,7 @@ static void rt_assistcastle_server(void)
         rt_slab(p,bx,by,SlbT_CLAIMED);
         int64_t bxw,byw;
         world_slab_to_world(bx,by,&bxw,&byw);
-        rt_value("approach","world %ld,%ld, ownership %d visible %d, drop %d",(long)bxw,(long)byw,
+        rt_value("approach","world %ld,%ld, ownership %ld visible %d, drop %d",(long)bxw,(long)byw,
             slabmap_owner(get_slabmap_block(bx,by)),subtile_revealed(slab_subtile_center(bx),slab_subtile_center(by),p),
             can_drop_thing_here_as(slab_subtile_center(bx),slab_subtile_center(by),p,0,true));
         player_add_offmap_gold(p,120000);
@@ -450,7 +450,7 @@ static void rt_assistvault_server(void)
             if (j==VkLibrary)
             {
                 const struct SlabMap *s=get_slabmap_block(sx,sy);
-                rt_value("shelves","Library has owner %d room %d at %d,%d",slabmap_owner(s),s->room_index,sx,sy);
+                rt_value("shelves","Library has owner %ld room %d at %d,%d",slabmap_owner(s),s->room_index,sx,sy);
             }
             if (j==VkWards)
             {
@@ -1988,7 +1988,7 @@ static void rt_assisthaul_server(void)
             { gap=i; break; }
         }
         const struct SlabMap *s=get_slabmap_block(hx+50,hy-1);
-        rt_value("spur","gap %d slab %d owner %d, ore %d health %d shown %d, safe %d, Imps %d",
+        rt_value("spur","gap %d slab %d owner %ld, ore %d health %d shown %d, safe %d, Imps %d",
             gap,get_slabmap_block(hx+gap,hy)->kind,slabmap_owner(get_slabmap_block(hx+gap,hy)),s->kind,s->health,
             subtile_revealed(slab_subtile_center(hx+50),slab_subtile_center(hy-1),p),
             world_assist_safe_route(p,hx+50,hy-1,INT64_MAX,INT64_MAX),d->num_active_diggers);

@@ -345,7 +345,7 @@ static void rt_grassclaim_server(void)
     const struct SlabMap *floor = get_slabmap_block(x, y);
     rt_check("floor", controlled && obstacle && floor->kind == SlbT_CLAIMED && slabmap_owner(floor) == h &&
         !forest_grass_slab(x, y) && !forest_obstacle_at(sx, sy) && navmap_colour_at(sx, sy) != NAVMAP_FLOORHEIGHT_MAX &&
-        d->lvstats.area_claimed == claims + 1, "controlled %d kind %d owner %d obstacle %d to %d claims %d",
+        d->lvstats.area_claimed == claims + 1, "controlled %d kind %d owner %ld obstacle %d to %d claims %d",
         controlled, floor->kind, slabmap_owner(floor), obstacle, forest_obstacle_at(sx, sy), d->lvstats.area_claimed - claims);
 
     /* Even a stale job reaching the last conversion step cannot take tall grass. */
@@ -359,7 +359,7 @@ static void rt_grassclaim_server(void)
     const struct SlabMap *tall = get_slabmap_block(x + 1, y);
     rt_check("tall", !allowed && forest_grass_slab(x + 1, y) && forest_cover(x + 1, y) == 2 &&
         slabmap_owner(tall) == game.neutral_player_num && d->lvstats.area_claimed == before,
-        "allowed %d kind %d owner %d", allowed, tall->kind, slabmap_owner(tall));
+        "allowed %d kind %d owner %ld", allowed, tall->kind, slabmap_owner(tall));
     rt_done();
 }
 

@@ -15,6 +15,7 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "world_ruletest.h"
+#include "compiler_compat.h"
 #include "world_ping.h"
 #include "bflib_datetm.h"
 #include "thing_stats.h"
@@ -228,7 +229,7 @@ static TbBool rt_already(const char *check)
 }
 
 /** Reports a check once: "RULE <scenario>.<check> PASS|FAIL <detail>". Later reports of the same check are dropped. */
-static void rt_check(const char *check, TbBool pass, const char *fmt, ...)
+static void KFX_PRINTF_FORMAT(3, 4) rt_check(const char *check, TbBool pass, const char *fmt, ...)
 {
     const struct RtScenario *sc = rt_scen();
     if ((sc == NULL) || rt_already(check))
@@ -247,7 +248,7 @@ static void rt_check(const char *check, TbBool pass, const char *fmt, ...)
 }
 
 /** A value the runner compares between the two machines: "RULEVAL <scenario>.<name> <value>". */
-static void rt_value(const char *name, const char *fmt, ...)
+static void KFX_PRINTF_FORMAT(2, 3) rt_value(const char *name, const char *fmt, ...)
 {
     const struct RtScenario *sc = rt_scen();
     if (sc == NULL)
@@ -4141,7 +4142,7 @@ static void rt_digresize_client(void)
             u->roomspace_highlight_mode == roomspace_detection_mode &&
             u->roomspace_width == expected && u->roomspace_height == expected,
             "wanted %d, got %dx%d, mode %d, cursor %d", expected, u->roomspace_width,
-            u->roomspace_height, u->primary_cursor_state);
+            u->roomspace_height, u->roomspace_highlight_mode, u->primary_cursor_state);
         ++stage;
     }
     if (!pressed && turn >= 180)
@@ -14869,7 +14870,7 @@ static void rt_eclipse_server(void)
         const size_t bytes=world_setpiece_scripts_save_size();
         uint8_t *buf=bytes ? malloc(bytes) : NULL;
         if (buf) world_setpiece_scripts_save(buf);
-        rt_check("saved",buf && world_setpiece_scripts_load(buf,bytes),"script bytes %zu",bytes);
+        rt_check("saved",buf && world_setpiece_scripts_load(buf,bytes),"script bytes %llu",(unsigned long long)bytes);
         free(buf);
     }
     if (t==760)
@@ -15030,7 +15031,7 @@ static void rt_seek_server(void)
         const size_t len=world_outposts_save_size();
         uint8_t *buf=malloc(len);
         if (buf) world_outposts_save(buf);
-        rt_check("ward_save",buf && world_outposts_load(buf,len),"outpost bytes %zu",len);
+        rt_check("ward_save",buf && world_outposts_load(buf,len),"outpost bytes %llu",(unsigned long long)len);
         free(buf);
     }
     if (t<112) return;
@@ -16922,7 +16923,7 @@ static void rt_residence_server(void)
         rt_check("portal_dig",untouched && map_block_revealed(get_map_block_at(slab_subtile_center(ex),
             slab_subtile_center(ey)),p),"all 9 tiles owned and visible, diggable gap of %d",reach-5);
         rt_check("ruins",slabmap_owner(get_slabmap_block(ox,oy))==game.neutral_player_num &&
-            slabmap_owner(get_slabmap_block(ax,ay))==q,"old centre owner %d",slabmap_owner(get_slabmap_block(ox,oy)));
+            slabmap_owner(get_slabmap_block(ax,ay))==q,"old centre owner %ld",slabmap_owner(get_slabmap_block(ox,oy)));
         rt_check("retain",gold==d->total_money_owned && imps>0 && imps==d->num_active_diggers,
             "gold %ld/%ld imps %d/%d",(long)gold,(long)d->total_money_owned,imps,d->num_active_diggers);
         const MapSlabCoord move_x = subtile_slab(moved->mappos.x.stl.num), move_y = subtile_slab(moved->mappos.y.stl.num);
