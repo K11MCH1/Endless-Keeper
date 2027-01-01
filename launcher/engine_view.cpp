@@ -138,6 +138,22 @@ void note(const char *format, ...)
 
 std::wstring still_file() { return g_dir + L"/endlesskeeper-launcher.bg"; }
 
+/* The director can already be playing while the renderer is still handing
+   over black loading frames. Sample RGB only at startup and for previews.
+   Alpha differs between renderers and is ignored by the live texture. */
+bool has_scene_pixels(const unsigned char *rgba, int w, int h)
+{
+    const int dx = std::max(1, w / 32), dy = std::max(1, h / 18);
+    for (int y = dy / 2; y < h; y += dy)
+        for (int x = dx / 2; x < w; x += dx)
+        {
+            const unsigned char *p = rgba + ((size_t)y * w + x) * 4;
+            if (p[0] || p[1] || p[2])
+                return true;
+        }
+    return false;
+}
+
 void load_still()
 {
 #ifdef _WIN32
@@ -151,12 +167,18 @@ void load_still()
     if ((fread(head, 4, 2, f) == 2) && (head[0] >= 16) && (head[1] >= 16) && (head[0] <= 4096) && (head[1] <= 4096))
     {
         std::vector<unsigned char> px((size_t)head[0] * head[1] * 4);
-        if (fread(px.data(), 1, px.size(), f) == px.size())
+        if (fread(px.data(), 1, px.size(), f) == px.size() && has_scene_pixels(px.data(), (int)head[0], (int)head[1]))
         {
             g_still = SDL_CreateTexture(g_ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, (int)head[0], (int)head[1]);
             if (g_still != nullptr)
             {
-                SDL_UpdateTexture(g_still, nullptr, px.data(), (int)head[0] * 4);
+                if (!SDL_UpdateTexture(g_still, nullptr, px.data(), (int)head[0] * 4))
+                {
+                    SDL_DestroyTexture(g_still);
+                    g_still = nullptr;
+                    fclose(f);
+                    return;
+                }
                 SDL_SetTextureScaleMode(g_still, SDL_SCALEMODE_LINEAR);
                 SDL_SetTextureBlendMode(g_still, SDL_BLENDMODE_BLEND);
                 g_still_w = (int)head[0];
@@ -174,7 +196,7 @@ void save_still()
         return;
     const uint32_t slot = (g_seen - 1) & 1;
     const int w = (int)g_shared->width[slot], h = (int)g_shared->height[slot];
-    if ((w < 32) || (h < 32) || ((size_t)w * h * 4 > g_shared->capacity))
+    if ((w < 32) || (h < 32) || ((uint64_t)w * h > g_shared->capacity / 4))
         return;
     /* Rate-limit attempts as well as successes, including read-only installs. */
     g_still_saved_at = SDL_GetTicks();
@@ -191,6 +213,8 @@ void save_still()
             o[2] = a[2];
             o[3] = 255;
         }
+    if (!has_scene_pixels(px.data(), (int)head[0], (int)head[1]))
+        return;
 #ifdef _WIN32
     FILE *f = _wfopen(still_file().c_str(), L"wb");
 #else
@@ -449,12 +473,18 @@ void engine_view_update(float dt)
         g_seen = frame;
         const uint32_t slot = (frame - 1) & 1;
         const int w = (int)g_shared->width[slot], h = (int)g_shared->height[slot];
-        if ((w > 0) && (h > 0) && ((size_t)w * h * 4 <= g_shared->capacity))
+        if ((w > 0) && (h > 0) && ((uint64_t)w * h <= g_shared->capacity / 4))
         {
+            const unsigned char *pixels = g_pictures + (size_t)slot * g_shared->capacity;
+            /* Consume the loading frame so a later fade change cannot make
+               the old picture ready without a new frame from the game. */
+            if (!g_have_picture && (g_shared->fade >= 80 || !has_scene_pixels(pixels, w, h)))
+                return;
             if ((g_tex == nullptr) || (w != g_tex_w) || (h != g_tex_h))
             {
                 if (g_tex != nullptr)
                     SDL_DestroyTexture(g_tex);
+                g_have_picture = false;
                 g_tex = SDL_CreateTexture(g_ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, w, h);
                 if (g_tex != nullptr)
                 {
@@ -464,9 +494,8 @@ void engine_view_update(float dt)
                 g_tex_w = w;
                 g_tex_h = h;
             }
-            if (g_tex != nullptr)
+            if (g_tex != nullptr && SDL_UpdateTexture(g_tex, nullptr, pixels, w * 4))
             {
-                SDL_UpdateTexture(g_tex, nullptr, g_pictures + (size_t)slot * g_shared->capacity, w * 4);
                 g_have_picture = true;
                 if (!g_first_noted)
                 {
