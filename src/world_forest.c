@@ -55,6 +55,12 @@ static inline int wf_overlap(int64_t ax1, int64_t ay1, int64_t ax2, int64_t ay2,
     return (ax1 <= bx2) && (bx1 <= ax2) && (ay1 <= by2) && (by1 <= ay2);
 }
 
+static inline int wf_weight(int offset, int scale)
+{
+    const int t = offset * 256 / scale;
+    return (t * t * (768 - 2 * t)) >> 16;
+}
+
 /** Smooth integer value noise in [0, 255] with period `scale` slabs. */
 static int wf_vnoise(uint64_t seed, int64_t x, int64_t y, int scale)
 {
@@ -62,10 +68,8 @@ static int wf_vnoise(uint64_t seed, int64_t x, int64_t y, int scale)
     const int64_t gy = wf_fdiv(y, scale);
     int fx = (int)(x - gx * scale);
     int fy = (int)(y - gy * scale);
-    int tx = (fx * 256) / scale;
-    int ty = (fy * 256) / scale;
-    tx = (tx * tx * (768 - 2 * tx)) >> 16;
-    ty = (ty * ty * (768 - 2 * ty)) >> 16;
+    const int tx = wf_weight(fx, scale);
+    const int ty = wf_weight(fy, scale);
     const int v00 = (int)(wf_hash3(seed, gx, gy) & 255u);
     const int v10 = (int)(wf_hash3(seed, gx + 1, gy) & 255u);
     const int v01 = (int)(wf_hash3(seed, gx, gy + 1) & 255u);
@@ -89,13 +93,11 @@ int wf_grass_cover_world(uint64_t seed, int64_t wx, int64_t wy)
 /* Fast 4-way set-associative chunk terrain/biome cache (immutable memo)      */
 /******************************************************************************/
 
-#define WF_TCACHE_SETS  256
+#define WF_TCACHE_SIDE  16
+#define WF_TCACHE_SETS  (WF_TCACHE_SIDE * WF_TCACHE_SIDE)
 #define WF_TCACHE_WAYS  4
-#define WF_TCACHE_MASK  (WF_TCACHE_SETS - 1)
 
 struct WfChunkSlot {
-    uint64_t seed;
-    int version;
     int32_t cx, cy;
     uint32_t stamp;
     uint8_t used;
@@ -103,28 +105,87 @@ struct WfChunkSlot {
     uint8_t biomes[WG_CHUNK_CELLS];
 };
 
-struct WfTerrainCache {
-    struct WgWorld *w;
-    uint64_t seed;
-    int version;
-    uint64_t site_tags[WF_MAX_SITES];
-    struct WfChunkSlot *slots;
+/******************************************************************************/
+/* Deterministic main-road edge route cache (avoids re-running A* per chunk)  */
+/******************************************************************************/
+
+#define WF_ECACHE_SETS  128
+#define WF_ECACHE_WAYS  4
+#define WF_ECACHE_MASK  (WF_ECACHE_SETS - 1)
+#define WF_ECACHE_PTS   256
+
+// Keep the painted spans in the same space as a centreline.
+struct WfRoadSpan {
+    uint8_t x, y, count, flags;
 };
 
-static struct WfChunkSlot wf_shared_tcache[WF_TCACHE_SETS * WF_TCACHE_WAYS];
-static uint32_t wf_tcache_clock = 1;
+struct WfEdgeSlot {
+    uint64_t extra_tag;
+    int64_t ax, ay, bx, by;
+    int64_t ex1, ey1;
+    int rw;
+    int len;
+    uint32_t stamp;
+    int spans;
+    union {
+        int16_t pts[WF_ECACHE_PTS];
+        struct WfRoadSpan paint[WF_ECACHE_PTS / 2];
+    };
+};
+
+/* Twelve common entrance windows. Larger ones take the uncached path. */
+#define WF_ACCESS_SLOTS 12
+#define WF_ACCESS_CELLS (96 * 96)
+struct WfAccessSlot {
+    int64_t x, y;
+    int w, h, count, multi;
+    struct WfEntrance ent[WF_MAX_ENTRANCES];
+    int checked, connected, repairs;
+    uint8_t obstacles[WF_ACCESS_CELLS], before[WF_ACCESS_CELLS], after[WF_ACCESS_CELLS];
+};
+
+/* Terrain depends on the generator's full settings, including any custom
+ * biome, rock and water settings. Worlds can coexist with the same seed. */
+struct WfCache {
+    uint32_t clock;
+    struct WfChunkSlot slots[WF_TCACHE_SETS * WF_TCACHE_WAYS];
+    struct WfEdgeSlot edges[WF_ECACHE_SETS * WF_ECACHE_WAYS];
+    unsigned next_access;
+    struct WfAccessSlot access[WF_ACCESS_SLOTS];
+};
+
+#define WF_SITE_PAD 128
+#define WF_SITE_REACH 38
+#define WF_SITE_SIDE (WG_CHUNK + 2 * WF_SITE_PAD)
+enum WfSiteBits { WfBlocked = 1, WfWalkable = 2, WfNearWall = 4 };
+struct WfSiteGrid {
+    int64_t x0, y0;
+    uint8_t cells[WF_SITE_SIDE * WF_SITE_SIDE];
+};
+
+struct WfTerrainCache {
+    struct WgWorld *w;
+    const struct WfSiteGrid *grid;
+    uint64_t site_tags[WF_MAX_SITES];
+    struct WfCache *cache;
+    struct WfChunkSlot *last;
+};
 
 static inline const struct WfChunkSlot *wf_tc_chunk(struct WfTerrainCache *tc, int32_t cx, int32_t cy)
 {
-    const uint32_t set = (((uint32_t)cx * 2654435761u) ^ ((uint32_t)cy * 2246822519u)) & WF_TCACHE_MASK;
-    struct WfChunkSlot *base = &tc->slots[set * WF_TCACHE_WAYS];
+    if (tc->last && tc->last->cx == cx && tc->last->cy == cy)
+        return tc->last;
+    // A moving 32 by 32 chunk square fits without evicting any of its own terrain.
+    const uint32_t set = (uint32_t)cx % WF_TCACHE_SIDE + ((uint32_t)cy % WF_TCACHE_SIDE) * WF_TCACHE_SIDE;
+    struct WfChunkSlot *base = &tc->cache->slots[set * WF_TCACHE_WAYS];
     struct WfChunkSlot *victim = &base[0];
     for (int i = 0; i < WF_TCACHE_WAYS; i++)
     {
         struct WfChunkSlot *s = &base[i];
-        if (s->used && s->cx == cx && s->cy == cy && s->seed == tc->seed && s->version == tc->version)
+        if (s->used && s->cx == cx && s->cy == cy)
         {
-            s->stamp = ++wf_tcache_clock;
+            tc->last = s;
+            s->stamp = ++tc->cache->clock;
             return s;
         }
         if (!s->used)
@@ -147,36 +208,13 @@ static inline const struct WfChunkSlot *wf_tc_chunk(struct WfTerrainCache *tc, i
         memset(victim->slabs, WgS_Rock, WG_CHUNK_CELLS);
         memset(victim->biomes, WgB_Earthen, WG_CHUNK_CELLS);
     }
-    victim->seed = tc->seed;
-    victim->version = tc->version;
+    tc->last = victim;
     victim->cx = cx;
     victim->cy = cy;
-    victim->stamp = ++wf_tcache_clock;
+    victim->stamp = ++tc->cache->clock;
     victim->used = 1;
     return victim;
 }
-
-/******************************************************************************/
-/* Deterministic main-road edge route cache (avoids re-running A* per chunk)  */
-/******************************************************************************/
-
-#define WF_ECACHE_SLOTS 256
-#define WF_ECACHE_MASK  (WF_ECACHE_SLOTS - 1)
-#define WF_ECACHE_PTS   256
-
-struct WfEdgeSlot {
-    uint64_t seed;
-    uint64_t extra_tag;
-    int version;
-    int64_t ax, ay, bx, by;
-    int64_t ex1, ey1;
-    int rw;
-    int len;
-    uint8_t used;
-    int16_t pts[WF_ECACHE_PTS];
-};
-
-static struct WfEdgeSlot wf_shared_ecache[WF_ECACHE_SLOTS];
 
 static inline void wf_tc_get(struct WfTerrainCache *tc, int64_t wx, int64_t wy, int *out_terr, int *out_biome)
 {
@@ -437,8 +475,9 @@ static int wf_collect_sites(struct WfTerrainCache *tc, int64_t x1, int64_t y1, i
 int wf_query_sites(struct WgWorld *w, int64_t x1, int64_t y1, int64_t x2, int64_t y2,
     WfSiteQueryFn extra_sites, void *extra_ctx, struct WfSite *sites, int max_sites)
 {
-    struct WfTerrainCache tc = {.w = w, .seed = wg_world_seed(w),
-        .version = wg_world_version(w), .slots = wf_shared_tcache};
+    struct WfTerrainCache tc = {.w = w, .cache = wg_forest_cache(w, sizeof(struct WfCache))};
+    if (!tc.cache)
+        return 0;
     return wf_collect_sites(&tc, x1, y1, x2, y2, extra_sites, extra_ctx, sites, max_sites);
 }
 
@@ -446,8 +485,54 @@ struct WfHub {
     int64_t x, y;
 };
 
-static int wf_point_blocked_by_sites(int64_t wx, int64_t wy, const struct WfSite *sites, int nsites, int margin)
+/* Main roads, access paths and connectivity checks inspect the same sites
+ * thousands of times. Combine overlapping masks once per plan, keeping
+ * "blocked" and "walkable" independent as in the original two queries. */
+static void wf_build_site_grid(struct WfSiteGrid *g, int64_t x0, int64_t y0,
+    const struct WfSite *sites, int nsites)
 {
+    g->x0 = x0;
+    g->y0 = y0;
+    memset(g->cells, 0, sizeof(g->cells));
+    for (int i = 0; i < nsites; ++i)
+    {
+        const struct WfSite *s = &sites[i];
+        const int64_t x2 = wf_min64(s->x2, x0 + WF_SITE_SIDE - 1);
+        const int64_t y2 = wf_min64(s->y2, y0 + WF_SITE_SIDE - 1);
+        for (int64_t y = wf_max64(s->y1, y0); y <= y2; ++y)
+            for (int64_t x = wf_max64(s->x1, x0); x <= x2; ++x)
+            {
+                const int cell = wf_site_cell(s, x, y);
+                const int col = (int)(x - x0), row = (int)(y - y0);
+                const int n = row * WF_SITE_SIDE + col;
+                if (cell == 2)
+                    g->cells[n] |= WfWalkable;
+                if (cell != 1)
+                    continue;
+                g->cells[n] |= WfBlocked;
+                for (int dy = -1; dy <= 1; ++dy)
+                    for (int dx = -1; dx <= 1; ++dx)
+                        if ((unsigned)(col + dx) < WF_SITE_SIDE && (unsigned)(row + dy) < WF_SITE_SIDE)
+                            g->cells[n + dy * WF_SITE_SIDE + dx] |= WfNearWall;
+            }
+    }
+}
+
+/* Edge searches can reach past the site query window. Answer those points
+ * directly from the original sites, including the entire requested margin. */
+static inline int wf_grid_bits(const struct WfSiteGrid *g, int64_t wx, int64_t wy, int margin)
+{
+    const int64_t x = wx - g->x0, y = wy - g->y0;
+    if (margin > 1 || x < margin || y < margin || x >= WF_SITE_SIDE - margin || y >= WF_SITE_SIDE - margin)
+        return -1;
+    return g->cells[y * WF_SITE_SIDE + x];
+}
+
+static int wf_point_blocked_by_sites(const struct WfTerrainCache *tc, int64_t wx, int64_t wy, const struct WfSite *sites, int nsites, int margin)
+{
+    const int bits = wf_grid_bits(tc->grid, wx, wy, margin);
+    if (bits >= 0)
+        return (bits & (margin ? WfNearWall : WfBlocked)) != 0;
     for (int i = 0; i < nsites; i++)
     {
         const struct WfSite *s = &sites[i];
@@ -469,8 +554,11 @@ static int wf_point_blocked_by_sites(int64_t wx, int64_t wy, const struct WfSite
     return 0;
 }
 
-static int wf_point_in_site_walkable(int64_t wx, int64_t wy, const struct WfSite *sites, int nsites)
+static int wf_point_in_site_walkable(const struct WfTerrainCache *tc, int64_t wx, int64_t wy, const struct WfSite *sites, int nsites)
 {
+    const int bits = wf_grid_bits(tc->grid, wx, wy, 0);
+    if (bits >= 0)
+        return (bits & WfWalkable) != 0;
     for (int i = 0; i < nsites; i++)
     {
         if (wf_site_cell(&sites[i], wx, wy) == 2)
@@ -491,7 +579,8 @@ static struct WfHub wf_hub_pos(struct WfTerrainCache *tc, int64_t gx, int64_t gy
 
     int64_t best_x = bx, best_y = by;
     int best_score = INT_MAX;
-    for (int r = 0; r <= 12; r += 2)
+    // The ring itself costs 3*r and ties go to the earlier candidate.
+    for (int r = 0; r <= 12 && r * 3 < best_score; r += 2)
     {
         for (int dy = -r; dy <= r; dy += (r == 0 ? 1 : 2))
         {
@@ -500,7 +589,7 @@ static struct WfHub wf_hub_pos(struct WfTerrainCache *tc, int64_t gx, int64_t gy
                 if (r > 0 && wf_iabs(dx) < r && wf_iabs(dy) < r)
                     continue;
                 const int64_t tx = bx + dx, ty = by + dy;
-                if (wf_point_blocked_by_sites(tx, ty, sites, nsites, 1))
+                if (wf_point_blocked_by_sites(tc, tx, ty, sites, nsites, 1))
                     continue;
                 int terr, biome;
                 wf_tc_get(tc, tx, ty, &terr, &biome);
@@ -562,22 +651,75 @@ static int wf_has_south_edge(uint64_t seed, int64_t gx, int64_t gy)
 
 #define WF_MAX_GRID 144
 #define WF_MAX_CELLS (WF_MAX_GRID * WF_MAX_GRID)
+_Static_assert(WF_MAX_GRID <= UINT8_MAX, "A painted road span must fit in a byte");
 
 struct WfHeapNode {
     uint32_t f;
     uint16_t idx;
 };
 
-struct WfRouter {
+struct WfCanvas {
     int w, h;
     int64_t x0, y0;
-    uint16_t cost[WF_MAX_CELLS];  /* 0xFFFF = impassable */
+    uint8_t flags[WF_MAX_CELLS]; /* WF_CHUNK_* bitmask */
+};
+
+struct WfRouter {
+    struct WfSiteGrid grid;
+    int w, h;
+    int64_t x0, y0;
+    union {
+        uint16_t cost[WF_MAX_CELLS];  /* 0xFFFF = impassable */
+        struct WfCanvas edge; /* Reuse the costs after the search. */
+    };
     uint32_t dist[WF_MAX_CELLS];
     int16_t prev[WF_MAX_CELLS];
-    uint8_t closed[WF_MAX_CELLS];
+    union {
+        uint8_t noise[WF_MAX_CELLS]; /* Used only to initialize costs. */
+        uint8_t closed[WF_MAX_CELLS];
+    };
     struct WfHeapNode heap[WF_MAX_CELLS];
     int heap_n;
 };
+
+/* Evaluate wf_vnoise across a routing window. Adjacent slabs use the same
+ * lattice corners. Keep the two horizontally interpolated rows and round
+ * before vertical interpolation, just as for an individual sample. */
+static void wf_noise_row(uint64_t seed, int64_t gx, int64_t gy, int fx, int scale, int width, uint8_t *out)
+{
+    int left = wf_hash3(seed, gx, gy) & 255u;
+    for (int x = 0; x < width; fx = 0)
+    {
+        const int right = wf_hash3(seed, ++gx, gy) & 255u;
+        for (; fx < scale && x < width; ++fx, ++x)
+            out[x] = left + (((right - left) * wf_weight(fx, scale)) >> 8);
+        left = right;
+    }
+}
+
+static void wf_cost_noise(struct WfRouter *rt, uint64_t seed, int scale)
+{
+    const int64_t gx = wf_fdiv(rt->x0, scale);
+    int64_t gy = wf_fdiv(rt->y0, scale);
+    const int fx = (int)(rt->x0 - gx * scale);
+    int fy = (int)(rt->y0 - gy * scale);
+    uint8_t rows[2][WF_MAX_GRID];
+    int top = 0;
+    wf_noise_row(seed, gx, gy, fx, scale, rt->w, rows[top]);
+    for (int y = 0; y < rt->h; fy = 0, top ^= 1)
+    {
+        wf_noise_row(seed, gx, ++gy, fx, scale, rt->w, rows[top ^ 1]);
+        for (; fy < scale && y < rt->h; ++fy, ++y)
+        {
+            const int ty = wf_weight(fy, scale);
+            for (int x = 0; x < rt->w; ++x)
+            {
+                const int a = rows[top][x], b = rows[top ^ 1][x];
+                rt->noise[y * rt->w + x] = (a + (((b - a) * ty) >> 8)) >> 4;
+            }
+        }
+    }
+}
 
 static void wf_heap_push(struct WfRouter *rt, uint16_t idx, uint32_t f)
 {
@@ -783,12 +925,6 @@ static int wf_route_to_mask(struct WfRouter *rt, int sx, int sy, const uint8_t *
 /* Stage 3-7: Rasterising main roads, entrance paths, and validation          */
 /******************************************************************************/
 
-struct WfCanvas {
-    int w, h;
-    int64_t x0, y0;
-    uint8_t flags[WF_MAX_CELLS]; /* WF_CHUNK_* bitmask */
-};
-
 static inline int wf_canvas_in(const struct WfCanvas *cv, int64_t wx, int64_t wy)
 {
     return wx >= cv->x0 && wy >= cv->y0 && wx < cv->x0 + cv->w && wy < cv->y0 + cv->h;
@@ -803,7 +939,7 @@ static int wf_can_paint_floor(struct WfTerrainCache *tc, int64_t wx, int64_t wy,
     const struct WfSite *sites, int nsites, int allow_carve_earth, int *out_carved)
 {
     if (out_carved) *out_carved = 0;
-    if (wf_point_blocked_by_sites(wx, wy, sites, nsites, 0))
+    if (wf_point_blocked_by_sites(tc, wx, wy, sites, nsites, 0))
         return 0;
     const int terr = wf_tc_terr(tc, wx, wy);
     if (terr == WgS_Path)
@@ -859,7 +995,7 @@ static void wf_stamp_brush(struct WfTerrainCache *tc, struct WfCanvas *cv, int64
             if (!wf_canvas_in(cv, px, py))
                 continue;
             const int biome = wf_tc_biome(tc, px, py);
-            const int in_site_walk = wf_point_in_site_walkable(px, py, sites, nsites);
+            const int in_site_walk = wf_point_in_site_walkable(tc, px, py, sites, nsites);
             if (biome != WgB_DarkForest && !in_site_walk)
                 continue;
             const int allow_carve = (d2 <= carve_radius * carve_radius) && (biome == WgB_DarkForest) && !in_site_walk;
@@ -908,13 +1044,54 @@ static void wf_stamp_path(struct WfTerrainCache *tc, struct WfCanvas *cv,
             {
                 const int64_t ex1 = rx0 + nx, ey1 = ry0 + py;
                 const int64_t ex2 = rx0 + px, ey2 = ry0 + ny;
-                if (!wf_point_blocked_by_sites(ex1, ey1, sites, nsites, 0) &&
+                if (!wf_point_blocked_by_sites(tc, ex1, ey1, sites, nsites, 0) &&
                     (wf_tc_terr(tc, ex1, ey1) == WgS_Path || wf_tc_terr(tc, ex1, ey1) == WgS_Earth))
                     wf_stamp_brush(tc, cv, ex1, ey1, 0, add_flags, carve_radius, sites, nsites);
                 else
                     wf_stamp_brush(tc, cv, ex2, ey2, 0, add_flags, carve_radius, sites, nsites);
             }
         }
+    }
+}
+
+/* The main network is ORed into the canvas. Once routed, a road can
+ * reuse the same painted cells in every overlapping chunk. Keep the
+ * centreline instead if the painted spans would need a larger entry. */
+static int wf_collect_road(struct WfEdgeSlot *es, const struct WfCanvas *road)
+{
+    int n = 0;
+    for (int y = 0; y < road->h; ++y)
+    {
+        const uint8_t *row = road->flags + y * road->w;
+        for (int x = 0; x < road->w; ++x)
+        {
+            if (!row[x])
+                continue;
+            if (n == WF_ECACHE_PTS / 2)
+                return 0;
+            const int start = x;
+            while (x + 1 < road->w && row[x + 1] == row[start])
+                ++x;
+            es->paint[n++] = (struct WfRoadSpan){(uint8_t)start, (uint8_t)y, (uint8_t)(x - start + 1), row[start]};
+        }
+    }
+    return n;
+}
+
+static void wf_apply_road(const struct WfEdgeSlot *es, struct WfCanvas *cv)
+{
+    const int64_t dx = es->ex1 - 2 - cv->x0;
+    const int64_t dy = es->ey1 - 2 - cv->y0;
+    for (int i = 0; i < es->spans; ++i)
+    {
+        const struct WfRoadSpan *span = &es->paint[i];
+        const int64_t y = dy + span->y;
+        if (y < 0 || y >= cv->h)
+            continue;
+        const int64_t x1 = wf_max64(0, dx + span->x);
+        const int64_t x2 = wf_min64(cv->w, dx + span->x + span->count);
+        for (int64_t x = x1; x < x2; ++x)
+            cv->flags[y * cv->w + x] |= span->flags;
     }
 }
 
@@ -960,18 +1137,30 @@ static void wf_raster_main_edge(struct WfTerrainCache *tc, struct WfRouter *rt, 
     for (int i = 0; i < nsites; ++i)
     {
         const struct WfSite *s = &sites[i];
-        if (s->x1 <= ex2 + 1 && s->y1 <= ey2 + 1 && s->x2 >= ex1 - 1 && s->y2 >= ey1 - 1)
+        // Include the outermost cells of the widest road brush.
+        if (s->x1 <= ex2 + 2 && s->y1 <= ey2 + 2 && s->x2 >= ex1 - 2 && s->y2 >= ey1 - 2)
             layout = wf_mix(layout ^ tc->site_tags[i]);
     }
-    const uint64_t ek = wf_hash3(seed ^ layout, a.x * 73856093LL ^ b.x * 19349663LL,
-        a.y * 83492791LL ^ b.y * 2971215073LL);
-    struct WfEdgeSlot *es = &wf_shared_ecache[ek & WF_ECACHE_MASK];
-    if (es->used && es->seed == seed && es->version == tc->version && es->extra_tag == layout &&
-        es->ax == a.x && es->ay == a.y && es->bx == b.x && es->by == b.y)
+    const uint64_t ek = wf_hash3(seed ^ layout, (uint64_t)a.x * 73856093u ^ (uint64_t)b.x * 19349663u,
+        (uint64_t)a.y * 83492791u ^ (uint64_t)b.y * 2971215073u);
+    struct WfEdgeSlot *set = &tc->cache->edges[(ek & WF_ECACHE_MASK) * WF_ECACHE_WAYS];
+    struct WfEdgeSlot *es = set;
+    for (int i = 0; i < WF_ECACHE_WAYS; ++i)
     {
-        if (es->len > 0)
-            wf_stamp_path(tc, cv, es->ex1, es->ey1, es->rw, es->pts, es->len, 1, WF_CHUNK_MAIN_ROAD, 1, sites, nsites);
-        return;
+        struct WfEdgeSlot *entry = &set[i];
+        if (entry->stamp && entry->extra_tag == layout && entry->ax == a.x && entry->ay == a.y &&
+            entry->bx == b.x && entry->by == b.y)
+        {
+            entry->stamp = ++tc->cache->clock;
+            if (entry->spans)
+                wf_apply_road(entry, cv);
+            else if (entry->len > 0)
+                wf_stamp_path(tc, cv, entry->ex1, entry->ey1, entry->rw, entry->pts, entry->len, 1,
+                    WF_CHUNK_MAIN_ROAD, 1, sites, nsites);
+            return;
+        }
+        if (entry->stamp < es->stamp)
+            es = entry;
     }
 
     rt->w = rw;
@@ -992,6 +1181,7 @@ static void wf_raster_main_edge(struct WfTerrainCache *tc, struct WfRouter *rt, 
 
     const int ax = (int)(a.x - ex1), ay = (int)(a.y - ey1);
     const int bx = (int)(b.x - ex1), by = (int)(b.y - ey1);
+    wf_cost_noise(rt, seed ^ 0x4D45414EULL, 7);
 
     for (int ly = 0; ly < rh; ly++)
     {
@@ -1001,7 +1191,7 @@ static void wf_raster_main_edge(struct WfTerrainCache *tc, struct WfRouter *rt, 
             const int64_t wx = ex1 + lx;
             const int i = ly * rw + lx;
             const int is_end = (lx == ax && ly == ay) || (lx == bx && ly == by);
-            if (!is_end && wf_point_blocked_by_sites(wx, wy, sites, nsites, 0))
+            if (!is_end && wf_point_blocked_by_sites(tc, wx, wy, sites, nsites, 0))
             {
                 rt->cost[i] = 0xFFFFu;
                 continue;
@@ -1019,11 +1209,11 @@ static void wf_raster_main_edge(struct WfTerrainCache *tc, struct WfRouter *rt, 
 
             /* Gentle 1-slab buffer outside solid structure walls so main roads wrap
              * around structures naturally like Reference Image 3. */
-            if (!is_end && c < 200 && wf_point_blocked_by_sites(wx, wy, sites, nsites, 1))
+            if (!is_end && c < 200 && wf_point_blocked_by_sites(tc, wx, wy, sites, nsites, 1))
                 c += 25;
 
             /* Smooth organic meander noise + soft pull toward the curved midpoint. */
-            c += (uint32_t)(wf_vnoise(seed ^ 0x4D45414EULL, wx, wy, 7) >> 4);
+            c += rt->noise[i];
             const int64_t d_ctrl = wf_abs64(wx - wx_ctrl) + wf_abs64(wy - wy_ctrl);
             if (d_ctrl > 5)
                 c += (uint32_t)wf_min64(14, (d_ctrl - 5) / 3);
@@ -1036,9 +1226,7 @@ static void wf_raster_main_edge(struct WfTerrainCache *tc, struct WfRouter *rt, 
     const int len = wf_route_astar(rt, ax, ay, bx, by, pts, 512);
     if (len <= WF_ECACHE_PTS)
     {
-        es->seed = seed;
         es->extra_tag = layout;
-        es->version = tc->version;
         es->ax = a.x;
         es->ay = a.y;
         es->bx = b.x;
@@ -1047,9 +1235,27 @@ static void wf_raster_main_edge(struct WfTerrainCache *tc, struct WfRouter *rt, 
         es->ey1 = ey1;
         es->rw = rw;
         es->len = len;
+        es->spans = 0;
+        es->stamp = ++tc->cache->clock;
+        // A brush reaches at most two slabs past the route.
+        if (len > 0 && rw + 4 <= WF_MAX_GRID && rh + 4 <= WF_MAX_GRID)
+        {
+            struct WfCanvas *road = &rt->edge;
+            road->x0 = ex1 - 2;
+            road->y0 = ey1 - 2;
+            road->w = rw + 4;
+            road->h = rh + 4;
+            memset(road->flags, 0, (size_t)(road->w * road->h));
+            wf_stamp_path(tc, road, ex1, ey1, rw, pts, len, 1, WF_CHUNK_MAIN_ROAD, 1, sites, nsites);
+            es->spans = wf_collect_road(es, road);
+            if (es->spans)
+            {
+                wf_apply_road(es, cv);
+                return;
+            }
+        }
         if (len > 0)
             memcpy(es->pts, pts, (size_t)len * sizeof(int16_t));
-        es->used = 1;
     }
     if (len <= 0)
         return;
@@ -1109,7 +1315,7 @@ static int wf_is_claimable_walkable(struct WfTerrainCache *tc, const struct WfCa
         return 0;
     const int64_t wx = cv->x0 + lx;
     const int64_t wy = cv->y0 + ly;
-    if (wf_point_blocked_by_sites(wx, wy, sites, nsites, 0))
+    if (wf_point_blocked_by_sites(tc, wx, wy, sites, nsites, 0))
         return 0;
     const int ci = ly * cv->w + lx;
     if ((cv->flags[ci] & WF_CHUNK_CARVE) != 0)
@@ -1165,83 +1371,79 @@ static int wf_validate_bfs(struct WfTerrainCache *tc, const struct WfCanvas *cv,
     return 0;
 }
 
-/** Connects and validates one structure's entrance(s) inside a deterministic
- *  site-centred window, then copies any overlap into `target_chunk`. */
-static void wf_process_site(struct WfTerrainCache *tc, struct WfRouter *rt,
-    const struct WfCanvas *main_cv, struct WfCanvas *scv,
-    const struct WfSite *site, const struct WfSite *all_sites, int nsites,
-    int32_t target_cx, int32_t target_cy, struct WfChunkPlan *out)
+static int wf_same_entrances(const struct WfAccessSlot *slot, const struct WfSite *site)
 {
-    if (site->nentrances <= 0)
-        return;
-
-    int relevant = 0;
-    for (int e = 0; e < site->nentrances && !relevant; e++)
+    if (slot->count != site->nentrances || slot->multi != site->multi_route)
+        return 0;
+    // Compare the fields, ignoring any padding in the caller's array.
+    for (int i = 0; i < slot->count; ++i)
     {
-        const int64_t ex = site->ent[e].x, ey = site->ent[e].y;
-        for (int dy = -6; dy <= 6 && !relevant; dy += 3)
-            for (int dx = -6; dx <= 6 && !relevant; dx += 3)
-                if (wg_biome_at(tc->w, ex + dx, ey + dy) == WgB_DarkForest)
-                    relevant = 1;
+        const struct WfEntrance *a = &slot->ent[i], *b = &site->ent[i];
+        if (a->x != b->x || a->y != b->y || a->dx != b->dx || a->dy != b->dy ||
+            a->width != b->width || a->plaza != b->plaza || a->bridged != b->bridged)
+            return 0;
     }
-    if (!relevant)
-        return;
+    return 1;
+}
 
-    const int64_t pad = 38;
-    int64_t wx1 = site->x1 - pad, wy1 = site->y1 - pad;
-    int64_t wx2 = site->x2 + pad, wy2 = site->y2 + pad;
-    if (wx2 - wx1 + 1 > WF_MAX_GRID)
+/* Adjacent chunks can see the same whole approach to a site. The generator
+ * owns the terrain. Match the exact local roads, obstacles and entrances
+ * because structures supplied by the caller can change between requests. */
+static struct WfAccessSlot *wf_access_slot(struct WfTerrainCache *tc, const struct WfCanvas *cv,
+    const struct WfSite *site, int *hit)
+{
+    const int64_t x = cv->x0 - tc->grid->x0, y = cv->y0 - tc->grid->y0;
+    const int n = cv->w * cv->h;
+    *hit = 0;
+    if (site->nentrances <= 0 || site->nentrances > WF_MAX_ENTRANCES || n > WF_ACCESS_CELLS ||
+        x < 0 || y < 0 || x + cv->w > WF_SITE_SIDE || y + cv->h > WF_SITE_SIDE)
+        return NULL;
+    const uint8_t *bits = tc->grid->cells + y * WF_SITE_SIDE + x;
+    for (int i = 0; i < WF_ACCESS_SLOTS; ++i)
     {
-        const int64_t mid = (wx1 + wx2) / 2;
-        wx1 = mid - WF_MAX_GRID / 2;
-        wx2 = wx1 + WF_MAX_GRID - 1;
-    }
-    if (wy2 - wy1 + 1 > WF_MAX_GRID)
-    {
-        const int64_t mid = (wy1 + wy2) / 2;
-        wy1 = mid - WF_MAX_GRID / 2;
-        wy2 = wy1 + WF_MAX_GRID - 1;
-    }
-
-    const int64_t chx1 = (int64_t)target_cx * WG_CHUNK, chy1 = (int64_t)target_cy * WG_CHUNK;
-    const int64_t chx2 = chx1 + WG_CHUNK - 1, chy2 = chy1 + WG_CHUNK - 1;
-    if (!wf_overlap(wx1, wy1, wx2, wy2, chx1, chy1, chx2, chy2))
-        return;
-
-    scv->w = (int)(wx2 - wx1 + 1);
-    scv->h = (int)(wy2 - wy1 + 1);
-    scv->x0 = wx1;
-    scv->y0 = wy1;
-
-    /* Copy Stage 3 main road network from precomputed `main_cv` if completely inside it
-     * (guaranteed bit-identical because every edge is routed in its own edge-local box);
-     * otherwise rasterize directly into `scv`. */
-    if (main_cv != NULL && wx1 >= main_cv->x0 && wy1 >= main_cv->y0 &&
-        wx2 < main_cv->x0 + main_cv->w && wy2 < main_cv->y0 + main_cv->h)
-    {
-        for (int ly = 0; ly < scv->h; ly++)
+        struct WfAccessSlot *slot = &tc->cache->access[i];
+        if (slot->x != cv->x0 || slot->y != cv->y0 || slot->w != cv->w || slot->h != cv->h ||
+            !wf_same_entrances(slot, site) || memcmp(slot->before, cv->flags, n))
+            continue;
+        int row = 0;
+        while (row < cv->h && !memcmp(slot->obstacles + row * cv->w, bits + row * WF_SITE_SIDE, cv->w))
+            ++row;
+        if (row == cv->h)
         {
-            const int src_off = (int)((wy1 + ly - main_cv->y0) * main_cv->w + (wx1 - main_cv->x0));
-            memcpy(&scv->flags[ly * scv->w], &main_cv->flags[src_off], (size_t)scv->w);
+            *hit = 1;
+            return slot;
         }
     }
-    else
-    {
-        memset(scv->flags, 0, (size_t)(scv->w * scv->h));
-        wf_raster_main_network(tc, rt, scv, all_sites, nsites);
-    }
+    struct WfAccessSlot *slot = &tc->cache->access[tc->cache->next_access++ % WF_ACCESS_SLOTS];
+    slot->x = cv->x0;
+    slot->y = cv->y0;
+    slot->w = cv->w;
+    slot->h = cv->h;
+    slot->count = site->nentrances;
+    slot->multi = site->multi_route;
+    memcpy(slot->ent, site->ent, site->nentrances * sizeof(*site->ent));
+    memcpy(slot->before, cv->flags, n);
+    for (int row = 0; row < cv->h; ++row)
+        memcpy(slot->obstacles + row * cv->w, bits + row * WF_SITE_SIDE, cv->w);
+    return slot;
+}
 
-    /* Protect all structure walkable cells (mask == 2). */
-    for (int i = 0; i < nsites; i++)
+static void wf_connect_site(struct WfTerrainCache *tc, struct WfRouter *rt, struct WfCanvas *scv,
+    const struct WfSite *site, const struct WfSite *all_sites, int nsites, struct WfChunkPlan *out)
+{
+    int hit;
+    struct WfAccessSlot *slot = wf_access_slot(tc, scv, site, &hit);
+    if (hit)
     {
-        const struct WfSite *s = &all_sites[i];
-        const int64_t ox1 = wf_max64(s->x1, wx1), oy1 = wf_max64(s->y1, wy1);
-        const int64_t ox2 = wf_min64(s->x2, wx2), oy2 = wf_min64(s->y2, wy2);
-        for (int64_t wy = oy1; wy <= oy2; wy++)
-            for (int64_t wx = ox1; wx <= ox2; wx++)
-                if (wf_site_cell(s, wx, wy) == 2)
-                    scv->flags[wf_canvas_idx(scv, wx, wy)] |= (WF_CHUNK_PROTECTED | WF_CHUNK_ACCESS);
+        memcpy(scv->flags, slot->after, scv->w * scv->h);
+        out->entrances_checked += slot->checked;
+        out->entrances_connected += slot->connected;
+        out->repairs_made += slot->repairs;
+        return;
     }
+    const int checked = out->entrances_checked;
+    const int connected = out->entrances_connected;
+    const int repairs = out->repairs_made;
 
     const uint64_t seed = wg_world_seed(tc->w);
     uint8_t goal_mask[WF_MAX_CELLS];
@@ -1256,6 +1458,7 @@ static void wf_process_site(struct WfTerrainCache *tc, struct WfRouter *rt,
     rt->h = scv->h;
     rt->x0 = scv->x0;
     rt->y0 = scv->y0;
+    wf_cost_noise(rt, seed ^ 0x41434345ULL, 5);
     for (int ly = 0; ly < scv->h; ly++)
     {
         const int64_t wy = scv->y0 + ly;
@@ -1263,7 +1466,7 @@ static void wf_process_site(struct WfTerrainCache *tc, struct WfRouter *rt,
         {
             const int64_t wx = scv->x0 + lx;
             const int i = ly * scv->w + lx;
-            if (wf_point_blocked_by_sites(wx, wy, all_sites, nsites, 0))
+            if (wf_point_blocked_by_sites(tc, wx, wy, all_sites, nsites, 0))
             {
                 rt->cost[i] = 0xFFFFu;
                 continue;
@@ -1274,9 +1477,9 @@ static void wf_process_site(struct WfTerrainCache *tc, struct WfRouter *rt,
             if ((scv->flags[i] & WF_CHUNK_MAIN_ROAD) != 0)
                 c = 5;
             else if (terr == WgS_Path || terr == WgS_Claimed)
-                c = 10 + (uint32_t)(wf_vnoise(seed ^ 0x41434345ULL, wx, wy, 5) >> 4);
+                c = 10 + rt->noise[i];
             else if (terr == WgS_Earth && biome == WgB_DarkForest &&
-                !wf_point_in_site_walkable(wx, wy, all_sites, nsites))
+                !wf_point_in_site_walkable(tc, wx, wy, all_sites, nsites))
                 c = 70; /* curve around dirt pockets when open forest floor exists */
             else
                 c = 0xFFFFu;
@@ -1393,6 +1596,80 @@ static void wf_process_site(struct WfTerrainCache *tc, struct WfRouter *rt,
             out->entrances_connected++;
     }
 
+    if (slot)
+    {
+        memcpy(slot->after, scv->flags, scv->w * scv->h);
+        slot->checked = out->entrances_checked - checked;
+        slot->connected = out->entrances_connected - connected;
+        slot->repairs = out->repairs_made - repairs;
+    }
+}
+
+/** Connects and validates one structure's entrance(s) inside a deterministic
+ *  site-centred window, then copies any overlap into `target_chunk`. */
+static void wf_process_site(struct WfTerrainCache *tc, struct WfRouter *rt,
+    const struct WfCanvas *main_cv, struct WfCanvas *scv,
+    const struct WfSite *site, const struct WfSite *all_sites, int nsites,
+    int32_t target_cx, int32_t target_cy, struct WfChunkPlan *out)
+{
+    const int64_t pad = WF_SITE_REACH;
+    int64_t wx1 = site->x1 - pad, wy1 = site->y1 - pad;
+    int64_t wx2 = site->x2 + pad, wy2 = site->y2 + pad;
+    if (wx2 - wx1 + 1 > WF_MAX_GRID)
+    {
+        const int64_t mid = (wx1 + wx2) / 2;
+        wx1 = mid - WF_MAX_GRID / 2;
+        wx2 = wx1 + WF_MAX_GRID - 1;
+    }
+    if (wy2 - wy1 + 1 > WF_MAX_GRID)
+    {
+        const int64_t mid = (wy1 + wy2) / 2;
+        wy1 = mid - WF_MAX_GRID / 2;
+        wy2 = wy1 + WF_MAX_GRID - 1;
+    }
+
+    const int64_t chx1 = (int64_t)target_cx * WG_CHUNK, chy1 = (int64_t)target_cy * WG_CHUNK;
+    const int64_t chx2 = chx1 + WG_CHUNK - 1, chy2 = chy1 + WG_CHUNK - 1;
+    if (!wf_overlap(wx1, wy1, wx2, wy2, chx1, chy1, chx2, chy2))
+        return;
+
+    scv->w = (int)(wx2 - wx1 + 1);
+    scv->h = (int)(wy2 - wy1 + 1);
+    scv->x0 = wx1;
+    scv->y0 = wy1;
+
+    /* Copy Stage 3 main road network from precomputed `main_cv` if completely inside it
+     * (guaranteed bit-identical because every edge is routed in its own edge-local box);
+     * otherwise rasterize directly into `scv`. */
+    if (main_cv != NULL && wx1 >= main_cv->x0 && wy1 >= main_cv->y0 &&
+        wx2 < main_cv->x0 + main_cv->w && wy2 < main_cv->y0 + main_cv->h)
+    {
+        for (int ly = 0; ly < scv->h; ly++)
+        {
+            const int src_off = (int)((wy1 + ly - main_cv->y0) * main_cv->w + (wx1 - main_cv->x0));
+            memcpy(&scv->flags[ly * scv->w], &main_cv->flags[src_off], (size_t)scv->w);
+        }
+    }
+    else
+    {
+        memset(scv->flags, 0, (size_t)(scv->w * scv->h));
+        wf_raster_main_network(tc, rt, scv, all_sites, nsites);
+    }
+
+    /* Protect all structure walkable cells (mask == 2). */
+    for (int i = 0; i < nsites; i++)
+    {
+        const struct WfSite *s = &all_sites[i];
+        const int64_t ox1 = wf_max64(s->x1, wx1), oy1 = wf_max64(s->y1, wy1);
+        const int64_t ox2 = wf_min64(s->x2, wx2), oy2 = wf_min64(s->y2, wy2);
+        for (int64_t wy = oy1; wy <= oy2; wy++)
+            for (int64_t wx = ox1; wx <= ox2; wx++)
+                if (wf_site_cell(s, wx, wy) == 2)
+                    scv->flags[wf_canvas_idx(scv, wx, wy)] |= (WF_CHUNK_PROTECTED | WF_CHUNK_ACCESS);
+    }
+
+    wf_connect_site(tc, rt, scv, site, all_sites, nsites, out);
+
     /* Copy site window's access/protected/repair flags overlapping the target chunk. */
     const int64_t ox1 = wf_max64(scv->x0, chx1), oy1 = wf_max64(scv->y0, chy1);
     const int64_t ox2 = wf_min64(scv->x0 + scv->w - 1, chx2), oy2 = wf_min64(scv->y0 + scv->h - 1, chy2);
@@ -1448,9 +1725,11 @@ int wf_plan_chunk(struct WgWorld *w, int32_t cx, int32_t cy,
 
     struct WfTerrainCache tc_val;
     tc_val.w = w;
-    tc_val.seed = wg_world_seed(w);
-    tc_val.version = wg_world_version(w);
-    tc_val.slots = wf_shared_tcache;
+    tc_val.grid = NULL;
+    tc_val.last = NULL;
+    tc_val.cache = wg_forest_cache(w, sizeof(struct WfCache));
+    if (!tc_val.cache)
+        return -1;
     struct WfTerrainCache *tc = &tc_val;
 
     struct WfRouter *rt = (struct WfRouter *)malloc(sizeof(*rt));
@@ -1467,10 +1746,12 @@ int wf_plan_chunk(struct WgWorld *w, int32_t cx, int32_t cy,
     /* Stage 2: Collect all structures whose footprint or access corridor may affect
      * either the main path network or this chunk. */
     struct WfSite sites[WF_MAX_SITES];
-    const int64_t qpad = 128;
+    const int64_t qpad = WF_SITE_PAD;
     const int nsites = wf_collect_sites(tc, chx0 - qpad, chy0 - qpad,
         chx0 + WG_CHUNK - 1 + qpad, chy0 + WG_CHUNK - 1 + qpad,
         extra_sites, extra_ctx, sites, WF_MAX_SITES);
+    wf_build_site_grid(&rt->grid, chx0 - qpad, chy0 - qpad, sites, nsites);
+    tc->grid = &rt->grid;
 
     /* Cache the actual obstacles, never the address of a callback whose
      * world, outpost decisions or context may have changed since the last run. */
@@ -1489,12 +1770,16 @@ int wf_plan_chunk(struct WgWorld *w, int32_t cx, int32_t cy,
     }
 
     /* Compute tight union box of this chunk + any relevant overlapping site windows. */
-    int has_nearby_site = 0;
+    int nearby[WF_MAX_SITES], count = 0;
     int64_t ux1 = chx0, uy1 = chy0;
     int64_t ux2 = chx0 + WG_CHUNK - 1, uy2 = chy0 + WG_CHUNK - 1;
     for (int i = 0; i < nsites; i++)
     {
         if (sites[i].nentrances <= 0)
+            continue;
+        const int64_t sx1 = sites[i].x1 - WF_SITE_REACH, sy1 = sites[i].y1 - WF_SITE_REACH;
+        const int64_t sx2 = sites[i].x2 + WF_SITE_REACH, sy2 = sites[i].y2 + WF_SITE_REACH;
+        if (!wf_overlap(sx1, sy1, sx2, sy2, chx0, chy0, chx0 + WG_CHUNK - 1, chy0 + WG_CHUNK - 1))
             continue;
         int rel = 0;
         for (int e = 0; e < sites[i].nentrances && !rel; e++)
@@ -1507,11 +1792,7 @@ int wf_plan_chunk(struct WgWorld *w, int32_t cx, int32_t cy,
         }
         if (!rel)
             continue;
-        const int64_t sx1 = sites[i].x1 - 38, sy1 = sites[i].y1 - 38;
-        const int64_t sx2 = sites[i].x2 + 38, sy2 = sites[i].y2 + 38;
-        if (!wf_overlap(sx1, sy1, sx2, sy2, chx0, chy0, chx0 + WG_CHUNK - 1, chy0 + WG_CHUNK - 1))
-            continue;
-        has_nearby_site = 1;
+        nearby[count++] = i;
         if (sx1 < ux1) ux1 = sx1;
         if (sy1 < uy1) uy1 = sy1;
         if (sx2 > ux2) ux2 = sx2;
@@ -1558,15 +1839,8 @@ int wf_plan_chunk(struct WgWorld *w, int32_t cx, int32_t cy,
 
     /* Stage 4 & Stage 7: Structure entrance access paths, plazas, multi-routes,
      * and full end-to-end connectivity validation & auto-repair. */
-    if (has_nearby_site)
-    {
-        for (int i = 0; i < nsites; i++)
-        {
-            if (sites[i].nentrances <= 0)
-                continue;
-            wf_process_site(tc, rt, main_cv, scv, &sites[i], sites, nsites, cx, cy, out);
-        }
-    }
+    for (int i = 0; i < count; ++i)
+        wf_process_site(tc, rt, main_cv, scv, &sites[nearby[i]], sites, nsites, cx, cy, out);
 
     wf_free_sites(sites, nsites);
     free(rt);

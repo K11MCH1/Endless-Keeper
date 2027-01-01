@@ -20,6 +20,7 @@
 #include <string.h>
 #include "custom_sprites.h"
 #include "custom_zip.h"
+#include "kfx_jobs.h"
 #include "creature_graphics.h"
 #include "front_simple.h"
 #include "engine_render.h"
@@ -38,6 +39,7 @@
 #include <minizip/unzip.h>
 #include "kfx/renderer/RendererManager.h" // RendererPhysicalWidth
 #include "world_attract.h"
+#include "builtin_server.h"
 #include "config_campaigns.h"
 #include "world_fill.h"
 #include "world_expedition.h"
@@ -278,6 +280,31 @@ static int cmp_named_command(const void *a, const void *b)
     return strcasecmp(val_a->name, val_b->name);
 }
 
+/* Later definitions override earlier ones, including within the same ZIP.
+ * Keep the name index sorted at each insertion. Pixel IDs stay in load order. */
+static struct NamedCommand *sprite_name_slot(struct NamedCommand *table, int *count, int capacity, const char *name)
+{
+    if (!name || !*name) return NULL;
+    int lo = 0, hi = *count;
+    while (lo < hi)
+    {
+        const int mid = lo + (hi - lo) / 2;
+        const int order = strcasecmp(name, table[mid].name);
+        if (!order) return &table[mid];
+        if (order < 0) hi = mid;
+        else lo = mid + 1;
+    }
+    if (*count >= capacity) return NULL;
+    char *copy = strdup(name);
+    if (!copy) return NULL;
+    if (lo < *count)
+        memmove(&table[lo + 1], &table[lo], (size_t)(*count - lo) * sizeof(*table));
+    table[lo].name = copy;
+    table[lo].num = *count;
+    ++*count;
+    return &table[lo];
+}
+
 struct TbSpriteSheet *load_custom_sheet_from_zip(const char *path, const unsigned char *palette) {
     if (path == NULL || path[0] == '\0' || palette == NULL) return NULL;
     struct TbSpriteSheet *sheet = create_spritesheet();
@@ -312,7 +339,7 @@ static int load_file_sprites(const char *path, const char *file_desc, unsigned i
 {
     SYNCDBG(8, "Starting");
     int add_flag = 0;
-    fastUnzHoldCache(); /* Endless Keeper: the zip's list of files is made once for all its passes below */
+    fastUnzHoldCache(path); /* Endless Keeper: the zip's list of files is made once for all its passes below */
     if (load_flags & CLF_Sprites && add_custom_sprite(path))
     {
         add_flag |= CLF_Sprites;
@@ -492,8 +519,8 @@ static void load_sprites_for_mod(LevelNumber lvnum, const struct ModConfigItem *
 
     if (mod_state->cmpg_lvls)
     {
-        fname = prepare_file_fmtpath_mod(mod_dir, FGrp_CmpgLvls, "map%05lu.zip", lvnum);
-        if (strlen(fname) > 0 && LbFileExists(fname))
+        fname = get_mod_file_path_fmt(mod_dir, FGrp_CmpgLvls, "map%05lu.zip", lvnum);
+        if (fname && *fname && LbFileExists(fname))
         {
             sprintf(desc, "Mod[%s] CmpgLvls file", mod_item->name);
             load_file_sprites(fname, desc, load_flags);
@@ -545,11 +572,27 @@ void init_custom_campaign_sprites(const char *dir_path, const char *dir_desc)
     }
 }
 
-/* Sprite cache (streaming study, 2026-11-28; on by default, KFX_SPRITE_CACHE=0 turns it off): the sprites, icons and
- * lenses loaded here stay when the
- * next call would load exactly the same files - the same required zips (by checksum), the same zips in the campaign's
- * folder (names and sizes), the same level zip and the same mods - and nothing has added sprites since. A game start
- * loaded the nine zips twice (the menu's call, then the level's), about 470 ms each time on the test machine. */
+/* Keep whole tables only for the same ordered files, including their contents.
+ * Network checksums retain their original format. Never publish a partial key. */
+static TbBool sc_valid;
+static uint64_t sc_archive_digest(const char *path)
+{
+    size_t size;
+    const unsigned char *held = fastUnzHeldBytes(path, &size);
+    if (held) return XXH64(held, size, 0);
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return 0;
+    XXH64_state_t state;
+    XXH64_reset(&state, 0);
+    unsigned char buf[32768];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), fp)) != 0)
+        XXH64_update(&state, buf, n);
+    uint64_t key = ferror(fp) ? 0 : XXH64_digest(&state);
+    fclose(fp);
+    return key;
+}
+
 static uint64_t sc_fnv(uint64_t h, const void *p, size_t n)
 {
     const unsigned char *b = (const unsigned char *)p;
@@ -561,7 +604,14 @@ static uint64_t sc_str(uint64_t h, const char *t)
 {
     return sc_fnv(h, (t != NULL) ? t : "", (t != NULL) ? strlen(t) + 1 : 1);
 }
-/** The zips a folder holds (names and sizes), as load_dir_sprites would read them. */
+static uint64_t sc_archive(uint64_t h, const char *path)
+{
+    const uint64_t digest = sc_archive_digest(path);
+    if (!digest) sc_valid = false;
+    return sc_fnv(sc_str(h, path), &digest, sizeof(digest));
+}
+
+/** The zips a folder holds, in the order load_dir_sprites would read them. */
 static uint64_t sc_dir(uint64_t h, const char *dname)
 {
     if ((dname == NULL) || (dname[0] == 0))
@@ -575,9 +625,7 @@ static uint64_t sc_dir(uint64_t h, const char *dname)
         do {
             char zp[1024];
             snprintf(zp, sizeof(zp), "%s/%s", dname, fe.Filename);
-            const long len = LbFileLengthRnc(zp);
-            h = sc_str(h, zp); /* (the folder counts only when it holds zips) */
-            h = sc_fnv(h, &len, sizeof(len));
+            h = sc_archive(h, zp);
         } while (LbFileFindNext(ff, &fe) >= 0);
         LbFileFindEnd(ff);
     }
@@ -602,16 +650,15 @@ static uint64_t sc_mods(uint64_t h, const struct ModConfigItem *items, long cnt,
         if (st->cmpg_lvls)
         {
             const char *f = prepare_file_fmtpath_mod(mod_dir, FGrp_CmpgLvls, "map%05lu.zip", lvnum);
-            const long len = ((f != NULL) && (strlen(f) > 0) && LbFileExists(f)) ? LbFileLengthRnc(f) : -1;
-            h = sc_fnv(h, &len, sizeof(len));
-            if (len >= 0)
-                h = sc_str(h, f);
+            if (f && *f && LbFileExists(f))
+                h = sc_archive(h, f);
         }
     }
     return h;
 }
 static uint64_t sprites_input_key(LevelNumber lvnum, TbBigChecksum *zip_sums)
 {
+    sc_valid = true;
     uint64_t h = 1469598103934665603ull;
     char path[1024];
     const char *dname = prepare_file_path(FGrp_FxData, NULL);
@@ -620,19 +667,22 @@ static uint64_t sprites_input_key(LevelNumber lvnum, TbBigChecksum *zip_sums)
         snprintf(path, sizeof(path), "%s/%s", (dname != NULL) ? dname : "", required_sprite_zips[i]);
         zip_sums[i] = LbFileExists(path) ? calculate_file_checksum(path) : 0;
         h = sc_fnv(h, &zip_sums[i], sizeof(zip_sums[i]));
+        h = sc_archive(h, path);
     }
     const char *cdir = prepare_file_path(FGrp_CmpgConfig, NULL);
     h = sc_dir(h, cdir);
-    const char *mzip = prepare_file_fmtpath(get_level_fgroup(lvnum), "map%05lu.zip", lvnum);
-    const long mzlen = LbFileExists(mzip) ? LbFileLengthRnc(mzip) : -1;
-    h = sc_fnv(h, &mzlen, sizeof(mzlen));
-    if (mzlen >= 0)
-        h = sc_str(h, mzip);
+    /* prepare_file_fmtpath shares a static buffer with the mod lookups below. */
+    const char *mzip = get_game_file_path_fmt(get_level_fgroup(lvnum), "map%05lu.zip", lvnum);
+    const TbBool have_map = mzip && *mzip && LbFileExists(mzip);
+    if (have_map)
+        h = sc_archive(h, mzip);
     h = sc_mods(h, mods_conf.after_base_item, mods_conf.after_base_cnt, lvnum);
     h = sc_mods(h, mods_conf.after_campaign_item, mods_conf.after_campaign_cnt, lvnum);
     h = sc_mods(h, mods_conf.after_map_item, mods_conf.after_map_cnt, lvnum);
-    if (getenv("KFX_SPRITE_TIMING") != NULL)
-        JUSTLOG("Sprite key: campaign dir %s, level zip %s (%ld), mods %ld/%ld/%ld, key %016llx", (cdir != NULL) ? cdir : "-", mzip, mzlen, (long)mods_conf.after_base_cnt, (long)mods_conf.after_campaign_cnt, (long)mods_conf.after_map_cnt, (unsigned long long)h);
+    if (getenv("KFX_SPRITE_TIMING") != NULL) {
+        const long mzlen = have_map ? LbFileLengthRnc(mzip) : -1;
+        JUSTLOG("Sprite key: campaign dir %s, level zip %s (%ld), mods %ld/%ld/%ld, key %016llx", cdir ? cdir : "-", mzip ? mzip : "-", mzlen, (long)mods_conf.after_base_cnt, (long)mods_conf.after_campaign_cnt, (long)mods_conf.after_map_cnt, (unsigned long long)h);
+    }
     return h;
 }
 static uint64_t sprites_tables_digest(void)
@@ -659,6 +709,15 @@ static uint64_t sprites_tables_digest(void)
 static uint64_t sc_last_key;
 static int sc_last_sprites = -1, sc_last_added = -1, sc_last_icons = -1;
 
+static void frames_retire(void);
+static void frames_release_retired(void);
+static TbBool sc_deferred;
+
+TbBool custom_sprites_deferred(void)
+{
+    return sc_deferred;
+}
+
 static void init_custom_sprites_load(LevelNumber lvnum, const TbBigChecksum *sums);
 void init_custom_sprites(LevelNumber lvnum)
 {
@@ -671,18 +730,24 @@ void init_custom_sprites(LevelNumber lvnum)
     const TbBool timing = (getenv("KFX_SPRITE_TIMING") != NULL);
     LevelNumber eff = (lvnum == SPRITE_LAST_LEVEL) ? game.last_level : lvnum;
     TbBigChecksum sums[REQUIRED_SPRITE_ZIP_COUNT];
-    const uint64_t key = (cache || timing) ? sprites_input_key(eff, sums) : 0;
-    if (cache && (key == sc_last_key) && (sc_last_sprites == next_free_sprite) && (sc_last_added == num_added_sprite) &&
-        (sc_last_icons == num_added_icons) && !(world_attract_active() && (eff <= 0) && !is_campaign_loaded()))
+    sc_deferred = (world_attract_active() || builtin_server_child()) && eff <= 0 && !is_campaign_loaded();
+    /* Backgrounds load a single level. They still compute each required ZIP
+       checksum below, but never need the whole-table reload key. */
+    const TbBool scan = (cache || timing) && !sc_deferred && !world_attract_active();
+    const uint64_t key = scan ? sprites_input_key(eff, sums) : 0;
+    if (cache && scan && sc_valid && (key == sc_last_key) && (sc_last_sprites == next_free_sprite) &&
+        (sc_last_added == num_added_sprite) && (sc_last_icons == num_added_icons))
     {
         if ((lvnum != SPRITE_LAST_LEVEL) && (lvnum > 0))
             game.last_level = lvnum;
         JUSTLOG("Custom sprites: the same files as loaded: kept (tables %016llx)", (unsigned long long)sprites_tables_digest());
         return;
     }
-    init_custom_sprites_load(lvnum, (cache || timing) ? sums : NULL);
+    frames_retire();
+    init_custom_sprites_load(lvnum, scan ? sums : NULL);
+    frames_release_retired();
     sc_last_key = key;
-    sc_last_sprites = next_free_sprite;
+    sc_last_sprites = scan && sc_valid ? next_free_sprite : -1;
     sc_last_added = num_added_sprite;
     sc_last_icons = num_added_icons;
     if (timing || cache)
@@ -750,11 +815,11 @@ static void init_custom_sprites_load(LevelNumber lvnum, const TbBigChecksum *sum
     next_free_sprite = 0;
     memset(sprite_tint, 0, sizeof(sprite_tint));
 
-    if (world_attract_active() && (lvnum <= 0) && !is_campaign_loaded())
+    if (sc_deferred)
     {
-        /* Endless Keeper: the launcher's background shows no menu: its sprites are loaded with its level a moment later
-           (from the campaign's folders too), so the start's load, half a second, is left out */
-        SYNCLOG("Custom sprites: left for the level (the launcher's background has no menu)");
+        /* Neither hidden process has a menu. Load the campaign's complete tables once
+           the world is known. The client and server still build the same ordered IDs. */
+        SYNCLOG("Custom sprites: deferred until the level in a hidden process");
         return;
     }
 
@@ -817,8 +882,8 @@ static void init_custom_sprites_load(LevelNumber lvnum, const TbBigChecksum *sum
         load_sprites_for_mod_list(lvnum, mods_conf.after_campaign_item, mods_conf.after_campaign_cnt, normal_load_flags);
     }
 
-    char *fname = prepare_file_fmtpath(get_level_fgroup(lvnum), "map%05lu.zip", lvnum);
-    if (LbFileExists(fname))
+    char *fname = get_game_file_path_fmt(get_level_fgroup(lvnum), "map%05lu.zip", lvnum);
+    if (fname && LbFileExists(fname))
         load_file_sprites(fname, "Main CmpgLvls file", normal_load_flags);
 
     if (mods_conf.after_map_cnt > 0)
@@ -864,6 +929,8 @@ static int mem_read_fn(spng_ctx *ctx, void *user, void *dst_src, size_t length)
  */
 static int dir_from_camera_name(const char *camera_name)
 {
+    if (!camera_name || !camera_name[0] || !camera_name[1])
+        return -1;
     if (camera_name[2] == 0)
         return 0;
     if (0 == strcasecmp(camera_name + 2, "rff"))
@@ -879,242 +946,131 @@ static int dir_from_camera_name(const char *camera_name)
     return -1;
 }
 
-/**
- *
- * @param zip
- * @param path
- * @param context
- * @param blender_filename
- * @param subpath
- * @param node
- * @return 1 if error
- */
-static int read_png_info(unzFile zip, const char *path, struct SpriteContext *context, const char *blender_filename,
-                         const char *subpath, VALUE *node)
+/* A Blender export may contain several scenes and the ZIP order is arbitrary.
+ * Collect the named fields first. A repeated field cannot supply a missing one. */
+static int store_png_frame(const char *path, struct SpriteContext *context, const char *blender_filename,
+                           const char *subpath, VALUE *node, const struct spng_text *text, uint32_t count)
 {
-    struct TbHugeSprite *sprite = &context->sprite;
-    const char *camera = NULL;
-    size_t out_size;
-    sprite->SHeight = 0;
-    sprite->SWidth = 0;
-
-    spng_ctx *ctx = NULL;
-    ctx = spng_ctx_new(0);
-    spng_set_crc_action(ctx, SPNG_CRC_USE, SPNG_CRC_USE);
-
-    size_t limit = 1024 * 1024 * 2;
-    spng_set_chunk_limits(ctx, limit, limit);
-
-    spng_set_png_stream(ctx, zip_read_fn, (void *) zip);
-    struct spng_ihdr ihdr;
-    int r = spng_get_ihdr(ctx, &ihdr);
-
-    if (r)
+    const char *scene = NULL, *camera = NULL, *frame = NULL;
+    for (uint32_t i = 0; i < count; ++i)
     {
-        ERRORLOG("spng_get_ihdr() error: %s", spng_strerror(r));
-        spng_ctx_free(ctx);
+        if (strcmp(text[i].keyword, "Scene") == 0)
+            scene = text[i].text;
+        else if (strcmp(text[i].keyword, "Camera") == 0)
+            camera = text[i].text;
+        else if (strcmp(text[i].keyword, "Frame") == 0)
+            frame = text[i].text;
+    }
+    if (!scene || strcmp(scene, blender_filename) || !camera || !frame)
+        return 0;
+
+    char *end;
+    const long frame_no = strtol(frame, &end, 10);
+    /* Blender numbers start at one. KeeperSprite.FramesCount is a byte. */
+    if (end == frame || frame_no < 1 || frame_no > UINT8_MAX)
+    {
+        WARNLOG("Invalid Frame metadata at %s/%s", path, subpath);
         return 1;
     }
-
-    if (ihdr.bit_depth != 8)
-    {
-        ERRORLOG("Wrong spec: %s/%s should be 8bit truecolor or indexed .png", path, subpath);
-        spng_ctx_free(ctx);
-        return 1;
-    }
-    struct spng_plte plte = {0};
-    r = spng_get_plte(ctx, &plte);
-    // TODO: should we check palette?
-
-    sprite->SWidth = ihdr.width;
-    sprite->SHeight = ihdr.height;
-
-    int fmt = SPNG_FMT_RGBA8; // for indexed should be SPNG_FMT_PNG
-
-    spng_decoded_image_size(ctx, fmt, &out_size);
-    if (limit < out_size) // Image is too big
-    {
-        ERRORLOG("Unable to decode %s error: %s", path, spng_strerror(r));
-        spng_ctx_free(ctx);
-        return 1;
-    }
-
-    uint32_t n_text = 0;
-    TbBool found = 0;
-    long frame_no = 0;
-
-    if (0 != spng_get_text(ctx, NULL, &n_text))
-    {
-        spng_ctx_free(ctx);
-        return 1;
-    }
-    struct spng_text *text = malloc(sizeof(struct spng_text) * n_text);
-    spng_get_text(ctx, text, &n_text);
-
-    for (int i = 0; i < n_text; i++)
-    {
-        const char *keyword = text[i].keyword;
-        const char *value = text[i].text;
-        if (0 == strcmp(keyword, "Scene"))
-        {
-            if (0 == strncmp(value, blender_filename, text[i].length)) // Not our scene?
-            {
-                found++;
-            }
-        }
-        else if (0 == strcmp(keyword, "Camera"))
-        {
-            camera = value;
-            found++;
-        }
-        else if (0 == strcmp(keyword, "Frame"))
-        {
-            char *endl = NULL;
-            frame_no = strtol(value, &endl, 10);
-            if (endl == value)
-            {
-                WARNLOG("Invalid Frame metadata at %s/%s", path, subpath);
-                free(text);
-                spng_ctx_free(ctx);
-                return 1;
-            }
-            frame_no--;
-            found++;
-        }
-    }
-
-    if (found != 3) // Scene + Camera + Frame
-    {
-        free(text);
-        spng_ctx_free(ctx);
-        return 0; // File without metadata is not a problem
-    }
-
-    TbBool dir_type = (0 == strncasecmp(camera, "fp", 2));
-    VALUE *td_dir = value_dict_get_or_add(node, dir_type ? "fp" : "td");
-    if (value_type(td_dir) == VALUE_NULL)
-    {
-        value_init_array(td_dir);
-    }
-
-    // At least one image direction should be present
-    for (int i = value_array_size(td_dir); i < 1; i++)
-    {
-        value_init_array(value_array_append(td_dir));
-    }
-    int lr_dir = dir_from_camera_name(camera);
+    const int lr_dir = dir_from_camera_name(camera);
     if (lr_dir < 0)
     {
         WARNLOG("Unknown frame: %s/%s dir:%s ", path, subpath, camera);
-        free(text);
-        spng_ctx_free(ctx);
         return 1;
     }
-
-    if ((!context->rotatable) && (lr_dir > 1))
+    /* Even the second camera needs the five-direction array, including when
+       it appears before the front view. Honour explicit rotation settings. */
+    if (!context->rotatable && lr_dir > 0)
     {
         VALUE *rotated = value_dict_get_or_add(node, "rotatable");
+        if (!rotated) return 1;
         switch (value_type(rotated))
         {
             case VALUE_NULL:
-                value_init_bool(rotated, true);
+                if (value_init_bool(rotated, true)) return 1;
                 break;
             case VALUE_BOOL:
-                if (!value_bool(rotated))
-                {
-                    WARNLOG("Too many frames and Rotated is false");
-                    free(text);
-                    spng_ctx_free(ctx);
-                    return 1;
-                }
-                break;
+                if (value_bool(rotated)) break;
+                WARNLOG("Too many frames and Rotated is false");
+                return 1;
             case VALUE_INT32:
             case VALUE_UINT32:
             case VALUE_INT64:
             case VALUE_UINT64:
             case VALUE_FLOAT:
             case VALUE_DOUBLE:
-                if (!value_int32(rotated))
-                {
-                    WARNLOG("Too many frames and Rotated is false");
-                    free(text);
-                    spng_ctx_free(ctx);
-                    return 1;
-                }
-                break;
-            default:
-            {
-                WARNLOG("'rotatable' has unexpected value");
-                free(text);
-                spng_ctx_free(ctx);
+                if (value_int32(rotated)) break;
+                WARNLOG("Too many frames and Rotated is false");
                 return 1;
-            }
+            default:
+                WARNLOG("'rotatable' has unexpected value");
+                return 1;
         }
         context->rotatable = true;
     }
-    if (context->rotatable)
+    const TbBool is_fp = (strncasecmp(camera, "fp", 2) == 0);
+    VALUE *view = value_dict_get_or_add(node, is_fp ? "fp" : "td");
+    if (!view || (value_type(view) == VALUE_NULL && value_init_array(view)) || value_type(view) != VALUE_ARRAY)
+        return 1;
+    while (value_array_size(view) < (context->rotatable ? 5 : 1))
     {
-        for (int i = value_array_size(td_dir); i < 5; i++)
-        {
-            value_init_array(value_array_append(td_dir));
-        }
+        VALUE *direction = value_array_append(view);
+        if (!direction || value_init_array(direction)) return 1;
     }
 
-    VALUE *arr = value_array_get(td_dir, lr_dir);
-
-    if (frame_no >= value_array_size(arr)) // >=
-    {
-        for (int i = value_array_size(arr); i <= frame_no; i++)
-        {
-            value_array_insert(arr, i);
-        }
-    }
-    VALUE *row = value_array_get(arr, frame_no);
-    if (value_type(row) == VALUE_NULL)
-    {
-        value_init_dict(row);
-    }
-    else if (value_type(row) != VALUE_DICT)
+    VALUE *arr = value_array_get(view, lr_dir);
+    if (!arr || value_type(arr) != VALUE_ARRAY) return 1;
+    while (value_array_size(arr) < (size_t)frame_no)
+        if (!value_array_append(arr)) return 1;
+    VALUE *row = value_array_get(arr, frame_no - 1);
+    if (!row || (value_type(row) == VALUE_NULL && value_init_dict(row)) || value_type(row) != VALUE_DICT)
     {
         ERRORLOG("Invalid frame record");
-        free(text);
-        spng_ctx_free(ctx);
         return 1;
     }
-
     VALUE *dst = value_dict_get_or_add(row, "file");
+    if (!dst) return 1;
     if (value_type(dst) != VALUE_NULL)
     {
         WARNLOG("Overriding frame %s/%s", path, subpath);
         value_fini(dst);
     }
-    value_init_string(dst, subpath);
-
-    free(text);
-    spng_ctx_free(ctx);
-    return 0;
+    return value_init_string(dst, subpath) != 0;
 }
 
-static int read_png_icon(unzFile zip, const char *path, const char *subpath, int *icon_ptr)
+static int read_png_info(unzFile zip, const char *path, struct SpriteContext *context, const char *blender_filename,
+                         const char *subpath, VALUE *node)
 {
-    struct TbHugeSprite sprite = {0};
-    size_t sz = decode_png_to_sprite(zip, path, subpath, &sprite, NULL);
-
-    if (sz == 0)
-        return 0;
-
-    if (next_free_icon >= GUI_PANEL_SPRITES_NEW)
+    spng_ctx *ctx = spng_ctx_new(0);
+    if (!ctx) return 1;
+    const size_t limit = 2 * 1024 * 1024;
+    spng_set_crc_action(ctx, SPNG_CRC_USE, SPNG_CRC_USE);
+    spng_set_chunk_limits(ctx, limit, limit);
+    struct spng_ihdr ihdr;
+    struct spng_text *text = NULL;
+    uint32_t count = 0;
+    size_t out_size;
+    int result = 1;
+    if (spng_set_png_stream(ctx, zip_read_fn, (void *)zip) || spng_get_ihdr(ctx, &ihdr) ||
+        ihdr.bit_depth != 8 || spng_decoded_image_size(ctx, SPNG_FMT_RGBA8, &out_size) || out_size > limit)
     {
-        ERRORLOG("Too many custom icons allocated");
-        return 0;
+        ERRORLOG("Unable to read sprite header for %s/%s", path, subpath);
+        goto done;
     }
-
-    add_sprite(custom_sprites, sprite.SWidth, sprite.SHeight, sz, sprite.Data);
-    free(sprite.Data);
-    *icon_ptr = next_free_icon + GUI_PANEL_SPRITES_COUNT;
-    next_free_icon++;
-
-    return 1;
+    int err = spng_get_text(ctx, NULL, &count);
+    if (err == SPNG_ECHUNKAVAIL || (!err && !count))
+    {
+        result = 0; /* An unrelated image without Blender metadata. */
+        goto done;
+    }
+    if (err) goto done;
+    text = calloc(count, sizeof(*text));
+    if (text && !spng_get_text(ctx, text, &count))
+        result = store_png_frame(path, context, blender_filename, subpath, node, text, count);
+done:
+    free(text);
+    spng_ctx_free(ctx);
+    return result;
 }
 
 static size_t decode_png_to_sprite(unzFile zip, const char *path, const char *subpath, struct TbHugeSprite *sprite, const uint8_t *conversion_table)
@@ -1203,9 +1159,10 @@ static size_t decode_png_to_sprite(unzFile zip, const char *path, const char *su
         return 0;
     }
 
-    size_t sz = (sprite->SWidth + 2) * (sprite->SHeight + 3);
+    // Alternating coverage can need a command per pixel plus a row end.
+    const size_t capacity = (2 * sprite->SWidth + 1) * sprite->SHeight;
 
-    sprite->Data = malloc(sz);
+    sprite->Data = malloc(capacity);
     if (sprite->Data == NULL)
     {
         ERRORLOG("Unable to allocate sprite data for %s/%s",
@@ -1214,14 +1171,13 @@ static size_t decode_png_to_sprite(unzFile zip, const char *path, const char *su
         return 0;
     }
 
-    compress_raw(sprite, dst_buf,
-                 0, 0,
-                 sprite->SWidth,
-                 sprite->SHeight,
-                 conversion_table);
-
+    const size_t sz = compress_raw(sprite, dst_buf, 0, 0, sprite->SWidth, sprite->SHeight, conversion_table);
     spng_ctx_free(ctx);
-
+    if (!sz)
+    {
+        free(sprite->Data);
+        sprite->Data = NULL;
+    }
     return sz;
 }
 
@@ -1247,6 +1203,8 @@ static int read_png_to_sheet(unzFile zip, const char *path, const char *subpath,
 #pragma clang diagnostic push
 #pragma ide diagnostic ignored "bugprone-branch-clone"
 static void load_rgb_to_pal_table(void);
+static const uint8_t *night_conversion(void);
+static const uint8_t *silver_conversion(void);
 #include "sprite_frames.inc"
 
 /* Preserve specific RGB levels for the marked sprite only. Keep the standard RGB lookup
@@ -1306,6 +1264,7 @@ static int read_png_data(unzFile zip, const char *path, struct SpriteContext *co
         sprite->SHeight = ready->h;
     } else {
         ctx = spng_ctx_new(0);
+        if (!ctx) return 0;
         spng_set_crc_action(ctx, SPNG_CRC_USE, SPNG_CRC_USE);
 
         size_t limit = 1024 * 1024 * 2;
@@ -1328,10 +1287,6 @@ static int read_png_data(unzFile zip, const char *path, struct SpriteContext *co
             spng_ctx_free(ctx);
             return 0;
         }
-        struct spng_plte plte = {0};
-        r = spng_get_plte(ctx, &plte);
-        // TODO: should we check palette?
-
         sprite->SWidth = ihdr.width;
         sprite->SHeight = ihdr.height;
 
@@ -1493,52 +1448,56 @@ static uint8_t nearest_color(uint32_t value, const uint8_t * palette)
     }
     return nearest;
 }
-struct RgbToPalPart {
-    uint8_t *table;
-    const uint8_t *palette;
-    uint32_t from, to;
-};
-
-static int SDLCALL rgb_to_pal_part(void *data)
+/* The palette metric is Manhattan distance on the six-bit RGB cube.
+   Each forward/backward sweep minimizes one more axis. Rank by distance
+   first, palette index second, exactly as the first match in nearest_color. */
+static void palette_sweep(uint32_t *rank, unsigned count, unsigned stride)
 {
-    const struct RgbToPalPart *part = (const struct RgbToPalPart *)data;
-    for (uint32_t i = part->from; i < part->to; ++i) {
-        part->table[i] = nearest_color(i, part->palette);
+    const unsigned span = stride * MAX_COLOR_VALUE;
+    for (unsigned start = 0; start < count; start += span)
+    {
+        uint32_t *p = rank + start;
+        for (unsigned i = stride; i < span; ++i)
+            p[i] = min(p[i], p[i - stride] + 256u);
+        for (unsigned i = span - stride; i-- > 0; )
+            p[i] = min(p[i], p[i + stride] + 256u);
     }
-    return 0;
 }
 
 static uint8_t *create_rgb_to_pal_table(const uint8_t *palette)
 {
-    const uint32_t table_size = MAX_COLOR_VALUE * MAX_COLOR_VALUE * MAX_COLOR_VALUE;
-    uint8_t *table = calloc(table_size, 1);
+    const unsigned count = MAX_COLOR_VALUE * MAX_COLOR_VALUE * MAX_COLOR_VALUE;
+    uint8_t *table = malloc(count);
     if (!table) {
         ERRORLOG("Cannot allocate rgb conversion table");
         return NULL;
     }
-    /* Endless Keeper: 262144 entries of 256 comparisons each (about 120 ms on one core, at every start): shared out
-       among the processor's cores; each entry is worked out on its own, so the table is the same */
-    #define RGB_TO_PAL_PARTS 8
-    struct RgbToPalPart parts[RGB_TO_PAL_PARTS];
-    SDL_Thread *threads[RGB_TO_PAL_PARTS] = {NULL};
-    int count = SDL_GetNumLogicalCPUCores();
-    count = (count < 1) ? 1 : ((count > RGB_TO_PAL_PARTS) ? RGB_TO_PAL_PARTS : count);
-    for (int t = 0; t < count; t++) {
-        parts[t].table = table;
-        parts[t].palette = palette;
-        parts[t].from = (uint32_t)((uint64_t)table_size * t / count);
-        parts[t].to = (uint32_t)((uint64_t)table_size * (t + 1) / count);
-        if (t > 0)
-            threads[t] = SDL_CreateThread(rgb_to_pal_part, "rgb_to_pal", &parts[t]);
+    uint32_t *rank = malloc(count * sizeof(*rank));
+    if (!rank) {
+        for (unsigned i = 0; i < count; ++i)
+            table[i] = nearest_color(i, palette);
+        return table;
     }
-    rgb_to_pal_part(&parts[0]);
-    for (int t = 1; t < count; t++) {
-        if (threads[t] != NULL)
-            SDL_WaitThread(threads[t], NULL);
-        else
-            rgb_to_pal_part(&parts[t]); /* no thread: done here */
+
+    memset(rank, 0x7f, count * sizeof(*rank));
+    for (unsigned i = 0; i < 256; ++i)
+    {
+        /* A palette component outside the cube adds a constant distance
+           to every candidate on this side of its boundary. */
+        const uint8_t *rgb = palette + 3 * i;
+        const unsigned r = min(rgb[0], MAX_COLOR_VALUE - 1);
+        const unsigned g = min(rgb[1], MAX_COLOR_VALUE - 1);
+        const unsigned b = min(rgb[2], MAX_COLOR_VALUE - 1);
+        const unsigned excess = (rgb[0] - r) + (rgb[1] - g) + (rgb[2] - b);
+        const unsigned at = r + MAX_COLOR_VALUE * (g + MAX_COLOR_VALUE * b);
+        rank[at] = min(rank[at], excess * 256u + i);
     }
-    #undef RGB_TO_PAL_PARTS
+    palette_sweep(rank, count, 1);
+    palette_sweep(rank, count, MAX_COLOR_VALUE);
+    palette_sweep(rank, count, MAX_COLOR_VALUE * MAX_COLOR_VALUE);
+    for (unsigned i = 0; i < count; ++i)
+        table[i] = (uint8_t)rank[i];
+    free(rank);
     return table;
 }
 
@@ -1561,7 +1520,7 @@ static void load_rgb_to_pal_table()
         return;
     }
     uint8_t palette[768];
-    if (LbFileLoadAt(fname, palette) < sizeof(palette)) {
+    if (!LbFileLoadExact(fname, palette, sizeof(palette))) {
         ERRORLOG("Can't load palette file.");
         return;
     }
@@ -1683,10 +1642,9 @@ collect_sprites(const char *path, unzFile zip, const char *blender_scene, struct
              err == UNZ_OK;
              err = unzGoToNextFile(zip))
         {
-            if (UNZ_OK != unzGetCurrentFileInfo64(zip, NULL,
-                                                  szCurrentFileName, sizeof(szCurrentFileName) - 1,
-                                                  NULL, 0, NULL, 0)
-                    )
+            unz_file_info64 info;
+            if (UNZ_OK != unzGetCurrentFileInfo64(zip, &info, szCurrentFileName, sizeof(szCurrentFileName),
+                                                  NULL, 0, NULL, 0) || info.size_filename >= sizeof(szCurrentFileName))
             {
                 continue;
             }
@@ -1741,6 +1699,11 @@ collect_sprites(const char *path, unzFile zip, const char *blender_scene, struct
         for (int lr = 0; lr < (context->rotatable ? 5 : 1); lr++) // If sprite is rotatable
         {
             VALUE *lr_list = value_array_get(ud_lst, lr);
+            if (value_array_size(lr_list) > UINT8_MAX)
+            {
+                WARNLOG("Too many frames in one direction in %s", path);
+                return 1;
+            }
             // Each frame should keep valid frames count
             if (context->ksp_first != NULL)
             {
@@ -1846,9 +1809,9 @@ static int process_sprite_from_list(const char *path, unzFile zip, int idx, VALU
     struct SpriteContext context = {0};
 
     val = value_dict_get(root, "name");
-    if (val == NULL)
+    if (value_type(val) != VALUE_STRING || !*value_string(val))
     {
-        WARNLOG("Invalid sprite %s/sprites.json[%d]: no \"name\" key", path, idx);
+        WARNLOG("Invalid name in %s/sprites.json[%d]", path, idx);
         return 0;
     }
     const char *name = value_string(val);
@@ -1860,34 +1823,36 @@ static int process_sprite_from_list(const char *path, unzFile zip, int idx, VALU
         blend_scene = value_string(val);
     }
 
-    if (collect_sprites(path, zip, blend_scene, &context, root))
+    const int first = next_free_sprite;
+    const uint64_t digest = frame_digest;
+    const int old_count = num_added_sprite;
+    if (!collect_sprites(path, zip, blend_scene, &context, root))
     {
-        WARNLOG("Unable to collect sprites from %s", path);
-        return 0;
-    }
-
-    struct NamedCommand key = {name, 0};
-    struct NamedCommand *spr = bsearch(&key, added_sprites, num_added_sprite, sizeof(added_sprites[0]),
-                                       &cmp_named_command);
-    if (spr)
-    {
-        // TODO: remove old spr->num (all of them are removed on each map load)
-        spr->num = context.td_id;
-        JUSTLOG("Sprite '%s/%s' overwrites sprite with same name.", path,name);
-    }
-    else
-    {
-        if (num_added_sprite >= KEEPERSPRITE_ADD_NUM)
+        /* The Blender importer may have added members to the dictionary. */
+        name = value_string(value_dict_get(root, "name"));
+        struct NamedCommand *spr = sprite_name_slot(added_sprites, &num_added_sprite, KEEPERSPRITE_ADD_NUM, name);
+        if (spr)
         {
-            ERRORLOG("Too many custom sprites");
-            return 0;
+            if (old_count == num_added_sprite)
+                JUSTLOG("Sprite '%s/%s' overwrites sprite with same name.", path, name);
+            spr->num = context.td_id;
+            return 1;
         }
-        spr = &added_sprites[num_added_sprite++];
-        spr->name = strdup(name);
-        spr->num = context.td_id;
     }
-
-    return 1;
+    /* Reject a partial animation as one unit. Only this definition's frames
+       were transferred to the table, and failed packs are never retained. */
+    while (next_free_sprite > first)
+    {
+        int i = --next_free_sprite;
+        free(keepersprite_add[i]);
+        keepersprite_add[i] = NULL;
+        memset(&creature_table_add[i], 0, sizeof(creature_table_add[i]));
+        sprite_tint[i] = Tint_None;
+        fp_to_td_sprite_add[i] = td_to_fp_sprite_add[i] = 0;
+    }
+    frame_digest = digest;
+    WARNLOG("Unable to collect sprites from %s", path);
+    return 0;
 }
 
 static TbBool add_custom_json_with_data(
@@ -1900,7 +1865,7 @@ static TbBool add_custom_json_with_data(
         unz_file_info64 zip_info = {0};
         VALUE root;
         JSON_INPUT_POS json_input_pos;
-        unzFile zip = unzOpen(path);
+        unzFile zip = fastUnzOpen(path);
 
         if (zip == NULL)
         {
@@ -1989,7 +1954,7 @@ add_custom_json(const char *path, const char *name, TbBool (*process)(const char
     unz_file_info64 zip_info = {0};
     VALUE root;
     JSON_INPUT_POS json_input_pos;
-    unzFile zip = unzOpen(path);
+    unzFile zip = fastUnzOpen(path);
 
     if (zip == NULL)
         return 0;
@@ -2409,18 +2374,70 @@ static int process_lens_overlay_from_list(const char *path, unzFile zip, int idx
     return 1;
 }
 
-static int process_icon_from_list(const char *path, unzFile zip, int idx, VALUE *root)
+/* Accept single filenames and lists without replacing the JSON string or
+ * allocating a temporary array. Validate the whole list before decoding. */
+static const char *sprite_filename(const VALUE *files, int i)
 {
-    VALUE *val;
+    return value_string(value_type(files) == VALUE_STRING ? files : value_array_get(files, i));
+}
 
-    val = value_dict_get(root, "name");
-    if (val == NULL)
+static int sprite_file_count(const VALUE *files)
+{
+    if (value_type(files) == VALUE_STRING) return *value_string(files) ? 1 : 0;
+    if (value_type(files) != VALUE_ARRAY) return 0;
+    const size_t count = value_array_size(files);
+    if (count > INT_MAX) return 0;
+    for (int i = 0; i < (int)count; ++i)
     {
-        WARNLOG("Invalid sprite %s/icons.json[%d]: no \"name\" key", path, idx);
+        const char *file = sprite_filename(files, i);
+        if (!file || !*file) return 0;
+    }
+    return (int)count;
+}
+
+/* Keep an icon or flag animation contiguous. Count even an appended frame
+   whose final ZIP check fails, so callers can undo the entire animation. */
+static TbBool append_zip_frame(unzFile zip, const char *path, const char *file, struct TbSpriteSheet *sheet,
+                               const uint8_t *conversion, int *appended)
+{
+    if (fastUnzLocateFile(zip, file, 0) || unzOpenCurrentFile(zip) != UNZ_OK)
+    {
+        WARNLOG("Unable to open '%s' in '%s'", file, path);
+        return false;
+    }
+    const TbBool added = read_png_to_sheet(zip, path, file, sheet, conversion);
+    if (added) ++*appended;
+    return unzCloseCurrentFile(zip) == UNZ_OK && added;
+}
+
+/* Only publish an icon's name, index and frame count after all its images
+   have been loaded. Built-in variants are separate icons, not animation frames. */
+static int publish_icon(const char *name, int appended, int frames_count)
+{
+    const int old_count = num_added_icons;
+    struct NamedCommand *spr = sprite_name_slot(added_icons, &num_added_icons, GUI_PANEL_SPRITES_NEW, name);
+    if (!spr)
+    {
+        discard_appended_sprites(custom_sprites, appended);
         return 0;
     }
-    const char *name = value_string(val);
-    SYNCDBG(2, "found icon: '%s/%s'", path,name);
+    if (old_count == num_added_icons)
+        JUSTLOG("Overriding icon '%s'", name);
+    spr->num = next_free_icon + GUI_PANEL_SPRITES_COUNT;
+    added_icon_frame_count[next_free_icon] = frames_count;
+    next_free_icon += appended;
+    return spr->num;
+}
+
+static int process_icon_from_list(const char *path, unzFile zip, int idx, VALUE *root)
+{
+    const char *name = value_string(value_dict_get(root, "name"));
+    if (!name || !*name)
+    {
+        WARNLOG("Invalid name in %s/icons.json[%d]", path, idx);
+        return 0;
+    }
+    SYNCDBG(2, "found icon: '%s/%s'", path, name);
 
     TbBool is_lowres = (RendererPhysicalWidth() <= LOWRES_SCREEN_SIZE);
     const char *file_key = is_lowres ? "lowres" : "file";
@@ -2433,82 +2450,28 @@ static int process_icon_from_list(const char *path, unzFile zip, int idx, VALUE 
         file_value = value_dict_get(root, "file");
     }
 
-    if (value_type(file_value) == VALUE_STRING)
-    {
-        // convert "String" to ["String"]
-        char *tmp = strdup(value_string(file_value));
-        value_init_array(file_value);
-        value_init_string(value_array_append(file_value), tmp);
-        free(tmp);
-    }
-    else if (value_type(file_value) != VALUE_ARRAY)
+    const int icons_count = sprite_file_count(file_value);
+    if (!icons_count || icons_count > UINT8_MAX)
     {
         WARNLOG("Invalid sprite %s/icons.json[%d]: invalid value for %s", path, idx, file_key);
         return 0;
     }
 
-    int first_icon = 0;
-    int icons_count = value_array_size(file_value);
+    if (icons_count > GUI_PANEL_SPRITES_NEW - next_free_icon)
+    {
+        WARNLOG("Too many custom icons in %s", path);
+        return 0;
+    }
+    int appended = 0;
     for (int i = 0; i < icons_count; i++)
     {
-        const char *file = value_string(value_array_get(file_value, i));
-
-
-        if (fastUnzLocateFile(zip, file, 0))
+        if (!append_zip_frame(zip, path, sprite_filename(file_value, i), custom_sprites, NULL, &appended))
         {
-            WARNLOG("Png '%s' not found in '%s'", file, path);
-            return 0;
-        }
-        if (UNZ_OK != unzOpenCurrentFile(zip))
-        {
-            return 0;
-        }
-
-        int icon;
-        if (!read_png_icon(zip, path, file, &icon))
-        {
-            unzCloseCurrentFile(zip);
-            return 0;
-        }
-        if (first_icon == 0)
-            first_icon = icon;
-
-        if (UNZ_OK != unzCloseCurrentFile(zip))
-        {
+            discard_appended_sprites(custom_sprites, appended);
             return 0;
         }
     }
-
-    struct NamedCommand key = {name, 0};
-    struct NamedCommand *spr = bsearch(&key, added_icons, num_added_icons, sizeof(added_icons[0]),
-                                       &cmp_named_command);
-    if (spr)
-    {
-        spr->num = first_icon;
-        int frame_idx = first_icon - GUI_PANEL_SPRITES_COUNT;
-        if (frame_idx >= 0 && frame_idx < GUI_PANEL_SPRITES_NEW) {
-            added_icon_frame_count[frame_idx] = icons_count;
-        }
-        JUSTLOG("Overriding icon '%s/%s'", path,name);
-    }
-    else
-    {
-        if (num_added_icons >= GUI_PANEL_SPRITES_NEW)
-        {
-            ERRORLOG("Too many custom icons");
-            return 0;
-        }
-        spr = &added_icons[num_added_icons];
-        spr->name = strdup(name);
-        spr->num = first_icon;
-        int frame_idx = first_icon - GUI_PANEL_SPRITES_COUNT;
-        if (frame_idx >= 0 && frame_idx < GUI_PANEL_SPRITES_NEW) {
-            added_icon_frame_count[frame_idx] = icons_count;
-        }
-        num_added_icons++;
-    }
-
-    return 1;
+    return publish_icon(name, appended, icons_count) != 0;
 }
 
 static int process_sheet_from_list(const char *path, unzFile zip, int idx, VALUE *root, struct TbSpriteSheet *sheet, const uint8_t *conversion_table)
@@ -2525,207 +2488,73 @@ static int process_sheet_from_list(const char *path, unzFile zip, int idx, VALUE
         return 0;
     }
 
-    if (value_type(file_value) == VALUE_STRING)
+    const int files_count = sprite_file_count(file_value);
+    if (!files_count)
     {
-        char *tmp = strdup(value_string(file_value));
-        value_init_array(file_value);
-        value_init_string(value_array_append(file_value), tmp);
-        free(tmp);
-    }
-    else if (value_type(file_value) != VALUE_ARRAY)
-    {
-        WARNLOG("Invalid sprite %s/icons.json[%d]: invalid value for %s",
-                path, idx, file_key);
+        WARNLOG("Invalid sprite %s/icons.json[%d]: invalid value for %s", path, idx, file_key);
         return 0;
     }
-
-    int files_count = value_array_size(file_value);
-
-    JUSTLOG("process_sheet_from_list files_count - %i",files_count);
-    for (int i = 0; i < files_count; i++)
+    int appended = 0;
+    for (int i = 0; i < files_count; ++i)
     {
-        const char *file =
-            value_string(value_array_get(file_value, i));
-
-        if (fastUnzLocateFile(zip, file, 0))
+        if (!append_zip_frame(zip, path, sprite_filename(file_value, i), sheet, conversion_table, &appended))
         {
-            WARNLOG("Png '%s' not found in '%s'", file, path);
+            discard_appended_sprites(sheet, appended);
             return 0;
         }
-
-        if (UNZ_OK != unzOpenCurrentFile(zip))
-            return 0;
-
-        if (!read_png_to_sheet(zip, path, file, sheet, conversion_table))
-        {            
-            JUSTLOG("read_png_to_sheet failed");
-            unzCloseCurrentFile(zip);
-            return 0;
-        }
-
-        if (UNZ_OK != unzCloseCurrentFile(zip))
-            return 0;
     }
-
     return 1;
 }
 
 static int process_ensign_from_list(const char *path, unzFile zip, int idx, VALUE *root)
 {
-    VALUE *val = value_dict_get(root, "name");
-
-    if (val == NULL)
+    const char *name = value_string(value_dict_get(root, "name"));
+    const VALUE *files = value_dict_get(root, "file");
+    const int count = sprite_file_count(files);
+    if (!name || !*name || !count)
     {
-        WARNLOG("Invalid ensign %s/ensigns.json[%d]: no \"name\" key", path, idx);
+        WARNLOG("Invalid name or file in %s/ensigns.json[%d]", path, idx);
         return 0;
     }
-
-    const char *name = value_string(val);
-
-    VALUE *file_value = value_dict_get(root, "file");
-
-    if (file_value == NULL)
+    /* The campaign palette is available later. Confirm every entry exists
+       now, while the archive is open and the old definition is still usable. */
+    for (int i = 0; i < count; ++i)
     {
-        WARNLOG("Invalid ensign %s/ensigns.json[%d]: no \"file\" key", path, idx);
-        return 0;
-    }
-
-    if (value_type(file_value) == VALUE_STRING)
-    {
-        char *tmp = strdup(value_string(file_value));
-
-        if (tmp == NULL)
+        const char *file = sprite_filename(files, i);
+        if (fastUnzLocateFile(zip, file, 0))
         {
-            ERRORLOG("Unable to allocate filename for custom ensign '%s'", name);
-            return 0;
-        }
-
-        value_init_array(file_value);
-        value_init_string(value_array_append(file_value), tmp);
-        free(tmp);
-    }
-    else if (value_type(file_value) != VALUE_ARRAY)
-    {
-        WARNLOG("Invalid ensign %s/ensigns.json[%d]: invalid \"file\" value", path, idx);
-        return 0;
-    }
-
-    int file_count = value_array_size(file_value);
-
-    if (file_count <= 0)
-    {
-        WARNLOG("Invalid ensign %s/ensigns.json[%d]: no files", path, idx);
-        return 0;
-    }
-
-    /*
-     * Locate an existing named ensign without assuming that the
-     * NamedCommand array is currently sorted. It is sorted after the
-     * complete JSON file has been processed.
-     */
-    int ensign_id = -1;
-
-    for (int i = 0; i < num_added_ensigns; i++)
-    {
-        if (strcasecmp(added_ensigns[i].name, name) == 0)
-        {
-            ensign_id = added_ensigns[i].num;
-            break;
-        }
-    }
-
-    if (ensign_id < 0)
-    {
-        if (num_added_ensigns >= MAX_CUSTOM_ENSIGNS)
-        {
-            ERRORLOG("Too many custom ensigns (max %d)", MAX_CUSTOM_ENSIGNS);
-            return 0;
-        }
-
-        ensign_id = num_added_ensigns;
-
-        added_ensigns[ensign_id].name = strdup(name);
-
-        added_ensigns[ensign_id].num = ensign_id;
-
-        if (added_ensigns[ensign_id].name == NULL)
-        {
-            ERRORLOG("Unable to allocate custom ensign name '%s'", name);
-            return 0;
-        }
-
-        num_added_ensigns++;
-    }
-
-    /*
-     * Allocate the replacement definition before destroying the
-     * previous one. This preserves the old definition if allocation
-     * fails.
-     */
-    char *zip_path = strdup(path);
-    char **files = calloc((size_t)file_count, sizeof(char *));
-
-    if (zip_path == NULL || files == NULL)
-    {
-        free(zip_path);
-        free(files);
-
-        ERRORLOG("Unable to allocate data for custom ensign '%s'", name);
-        return 0;
-    }
-
-    for (int i = 0; i < file_count; i++)
-    {
-        const char *file = value_string(value_array_get(file_value, i));
-
-        files[i] = strdup(file);
-
-        if (files[i] == NULL)
-        {
-            for (int j = 0; j < i; j++)
-            {
-                free(files[j]);
-            }
-
-            free(files);
-            free(zip_path);
-
-            ERRORLOG("Unable to allocate filename for custom ensign '%s'", name);
+            WARNLOG("Png '%s' not found in '%s'", file, path);
             return 0;
         }
     }
 
-    struct CustomEnsignData *data = &custom_ensign_data[ensign_id];
-
+    struct CustomEnsignData replacement = {.file_count = count, .sheet_index = -1};
+    replacement.zip_path = strdup(path);
+    replacement.files = calloc((size_t)count, sizeof(char *));
+    if (!replacement.zip_path || !replacement.files) goto fail;
+    for (int i = 0; i < count; ++i)
+    {
+        replacement.files[i] = strdup(sprite_filename(files, i));
+        if (!replacement.files[i]) goto fail;
+    }
+    struct NamedCommand *entry = sprite_name_slot(added_ensigns, &num_added_ensigns, MAX_CUSTOM_ENSIGNS, name);
+    if (!entry) goto fail;
+    struct CustomEnsignData *data = &custom_ensign_data[entry->num];
     free(data->zip_path);
-
-    for (int i = 0; i < data->file_count; i++)
-    {
+    for (int i = 0; i < data->file_count; ++i)
         free(data->files[i]);
-    }
-
     free(data->files);
-
-    data->zip_path = zip_path;
-    data->files = files;
-    data->file_count = file_count;
-    data->sheet_index = -1;
-
-    /*
-     * Check the files while the ZIP used by add_custom_json() is
-     * already open. We deliberately do not decode them here because
-     * the campaign palette is not necessarily available yet.
-     */
-    for (int i = 0; i < file_count; i++)
-    {
-        if (fastUnzLocateFile(zip, files[i], 0))
-        {
-            WARNLOG("Png '%s' not found in '%s'", files[i], path);
-            return 0;
-        }
-    }
-
+    *data = replacement;
     return 1;
+
+fail:
+    if (replacement.files)
+        for (int i = 0; i < count; ++i)
+            free(replacement.files[i]);
+    free(replacement.files);
+    free(replacement.zip_path);
+    WARNLOG("Unable to register custom ensign '%s'", name);
+    return 0;
 }
 
 static TbBool process_ensign(const char *path, unzFile zip, VALUE *root)
@@ -2742,12 +2571,6 @@ static TbBool process_ensign(const char *path, unzFile zip, VALUE *root)
         }
     }
 
-    /*
-     * added_ensigns is the NamedCommand lookup table. Its .num values
-     * remain stable definition IDs even after sorting.
-     */
-    qsort(added_ensigns, num_added_ensigns, sizeof(added_ensigns[0]), &cmp_named_command);
-
     return ret_ok;
 }
 
@@ -2762,7 +2585,7 @@ static TbBool load_custom_ensign_data(struct TbSpriteSheet *sheet, struct Custom
         return false;
     }
 
-    unzFile zip = unzOpen(data->zip_path);
+    unzFile zip = fastUnzOpen(data->zip_path);
 
     if (zip == NULL)
     {
@@ -2776,63 +2599,29 @@ static TbBool load_custom_ensign_data(struct TbSpriteSheet *sheet, struct Custom
         return false;
     }
 
-    data->sheet_index = num_sprites(sheet);
-
-    for (int i = 0; i < data->file_count; i++)
+    const int start = num_sprites(sheet);
+    int appended = 0;
+    TbBool ok = true;
+    for (int i = 0; i < data->file_count; ++i)
     {
-        const char *file = data->files[i];
-
-        if (fastUnzLocateFile(zip, file, 0))
+        if (!append_zip_frame(zip, data->zip_path, data->files[i], sheet, conversion_table, &appended))
         {
-            WARNLOG("Png '%s' not found in '%s'", file, data->zip_path);
-
-            fastUnzClearCache();
-            unzClose(zip);
-            return false;
-        }
-
-        if (UNZ_OK !=
-            unzOpenCurrentFile(zip))
-        {
-            fastUnzClearCache();
-            unzClose(zip);
-            return false;
-        }
-
-        if (!read_png_to_sheet(zip, data->zip_path, file, sheet, conversion_table))
-        {
-            unzCloseCurrentFile(zip);
-            fastUnzClearCache();
-            unzClose(zip);
-            return false;
-        }
-
-        if (UNZ_OK !=
-            unzCloseCurrentFile(zip))
-        {
-            fastUnzClearCache();
-            unzClose(zip);
-            return false;
+            discard_appended_sprites(sheet, appended);
+            ok = false;
+            break;
         }
     }
-
     fastUnzClearCache();
     unzClose(zip);
-
-    return true;
+    if (ok) data->sheet_index = start;
+    return ok;
 }
 
 struct TbSpriteSheet *load_custom_ensigns_into_sheet(struct TbSpriteSheet *sheet, const unsigned char *palette)
 {
-    if (palette == NULL)
-    {
-        return NULL;
-    }
-
-    if (sheet == NULL)
-    {
-        return NULL;
-    }
+    for (int i = 0; i < num_added_ensigns; ++i)
+        custom_ensign_data[i].sheet_index = -1;
+    if (!sheet || !palette) return sheet;
 
     const uint8_t *conversion_table =
         create_rgb_to_pal_table(palette);
@@ -2853,14 +2642,7 @@ struct TbSpriteSheet *load_custom_ensigns_into_sheet(struct TbSpriteSheet *sheet
         }
 
         if (!load_custom_ensign_data(sheet, &custom_ensign_data[ensign_id], conversion_table))
-        {
-            ERRORLOG("Unable to load custom ensign '%s'", added_ensigns[i].name);
-
-            free((void *)conversion_table);
-            
-            ERRORLOG("Unable to load custom ensign , failed to process palette");
-            return NULL;
-        }
+            WARNLOG("Unable to load custom ensign '%s'", added_ensigns[i].name);
     }
 
     free((void *)conversion_table);
@@ -2917,10 +2699,11 @@ const struct TbSprite *get_custom_ensign_sprite(
 
     struct CustomEnsignData *data = &custom_ensign_data[ensign_id];
 
-    if (frame < 0 || frame >= data->file_count)
+    if (data->sheet_index < 0 || frame < 0 || frame >= data->file_count)
         return &bad_icon;
 
-    return get_sprite(sheet, data->sheet_index + frame);
+    const struct TbSprite *spr = get_sprite(sheet, data->sheet_index + frame);
+    return spr ? spr : &bad_icon;
 }
 
 int get_custom_icon_frame_count(short icon_idx)
@@ -3115,14 +2898,13 @@ static TbBool process_icon(const char *path, unzFile zip, VALUE *root)
         }
     }
 
-    qsort(added_icons, num_added_icons, sizeof(added_icons[0]), &cmp_named_command);
     return ret_ok;
 }
 
 static TbBool process_sprite(const char *path, unzFile zip, VALUE *root)
 {
     if (frame_check < 0) frame_check = getenv("KFX_PERF_CHECK") != NULL;
-    frames_begin(path, zip, root);
+    frames_begin(path, root);
     TbBool ret_ok = true;
     for (int i = 0; i < value_array_size(root); i++)
     {
@@ -3135,8 +2917,8 @@ static TbBool process_sprite(const char *path, unzFile zip, VALUE *root)
     }
 
     if (frame_check) JUSTLOG("Frame check: %d %016llx", next_free_sprite, (unsigned long long)frame_digest);
+    if (ret_ok) frames_remember();
     frames_end();
-    qsort(added_sprites, num_added_sprite, sizeof(added_sprites[0]), &cmp_named_command);
     return ret_ok;
 }
 
@@ -3358,46 +3140,20 @@ const struct LensMistData* get_lens_mist_data(const char *name)
  *  the name for the first, the others right after it (a greyed button is the next icon). Returns the first icon. */
 int custom_sprites_add_builtin_icon(const char *name, const unsigned char *const pngs[], const unsigned int lengths[], int count)
 {
-    int first = 0;
+    if (!name || !*name || !pngs || !lengths || count <= 0 || count > GUI_PANEL_SPRITES_NEW - next_free_icon)
+        return 0;
     for (int i = 0; i < count; i++)
     {
-        struct TbHugeSprite sprite = {0};
         mem_png_at = pngs[i];
         mem_png_left = lengths[i];
-        size_t sz = decode_png_to_sprite(NULL, "(built in)", name, &sprite, NULL);
+        const TbBool added = read_png_to_sheet(NULL, "(built in)", name, custom_sprites, NULL);
         mem_png_at = NULL;
         mem_png_left = 0;
-        if (sz == 0)
-            return 0;
-        if (next_free_icon >= GUI_PANEL_SPRITES_NEW)
+        if (!added)
         {
-            ERRORLOG("Too many custom icons allocated");
-            free(sprite.Data);
+            discard_appended_sprites(custom_sprites, i);
             return 0;
         }
-        add_sprite(custom_sprites, sprite.SWidth, sprite.SHeight, sz, sprite.Data);
-        free(sprite.Data);
-        const int icon = next_free_icon + GUI_PANEL_SPRITES_COUNT;
-        next_free_icon++;
-        if (first == 0)
-            first = icon;
     }
-    struct NamedCommand key = {name, 0};
-    struct NamedCommand *spr = bsearch(&key, added_icons, num_added_icons, sizeof(added_icons[0]), &cmp_named_command);
-    if (spr == NULL)
-    {
-        if (num_added_icons >= GUI_PANEL_SPRITES_NEW)
-        {
-            ERRORLOG("Too many custom icons");
-            return 0;
-        }
-        spr = &added_icons[num_added_icons++];
-        spr->name = strdup(name);
-    }
-    spr->num = first;
-    const int frame_idx = first - GUI_PANEL_SPRITES_COUNT;
-    if ((frame_idx >= 0) && (frame_idx < GUI_PANEL_SPRITES_NEW))
-        added_icon_frame_count[frame_idx] = 1;
-    qsort(added_icons, num_added_icons, sizeof(added_icons[0]), &cmp_named_command);
-    return first;
+    return publish_icon(name, count, 1);
 }

@@ -1115,6 +1115,8 @@ static void rt_biome_server(void)
     const PlayerNumber h = rt_human();
     if ((h < 0) || (game.play_gameturn != RT_BIOME_AT))
         return;
+    if (strcmp(rt_scen()->name, "biome9") == 0)
+        rt_check("capacity", PLAYERS_COUNT == STOCK_PLAYERS_COUNT, "%d player slots", PLAYERS_COUNT);
     const struct PlayerInfo *player = get_player(h);
     MapSlabCoord sx, sy;
     if (!world_user_view_slab(get_player_primary_user(player), &sx, &sy))
@@ -4087,36 +4089,70 @@ static void rt_digresize_server(void)
 static void rt_digresize_client(void)
 {
     static struct TbPoint none;
+    static TbBool aimed, pressed, released;
+    static int stage;
     const GameTurn turn = game.play_gameturn;
-    if (turn < 110) return;
-    const struct Thing *heart = find_players_dungeon_heart(my_player_number);
-    if (!thing_exists(heart)) return;
+    if (turn < 90) return;
+    const struct UserState *u = get_local_user_state_prediction();
+    if (turn >= 190)
+    {
+        lbKeyOn[KC_LCONTROL] = 0;
+        if (pressed && !released)
+        {
+            mouseControl(MActn_LBUTTONUP, &none);
+            released = true;
+        }
+        if (turn >= 205)
+        {
+            rt_check("release", released && u->roomspace_highlight_mode != roomspace_detection_mode,
+                "click %d, mode after release %d", pressed, u->roomspace_highlight_mode);
+            rt_done();
+        }
+        return;
+    }
+
+    const struct Thing *heart = get_player_soul_container(my_player_number);
+    if (!thing_exists(heart) || get_local_view_type() != PVT_DungeonTop) return;
     struct Coord3d pos = heart->mappos;
     pos.x.val += 4 * STL_PER_SLB * COORD_PER_STL;
     pos.z.val = 3 * COORD_PER_STL;
+    /* The test cell can be outside a 640x480 viewport at the saved zoom.
+       Centre it before the hold, allowing a frame to update the projection. */
+    if (!aimed)
+    {
+        jump_local_camera_to_position(pos.x.val, pos.y.val);
+        aimed = true;
+        return;
+    }
+    if (turn < 110) return;
     int32_t x, y;
     if (!map_to_screen(&pos, &x, &y)) return;
     LbMouseSetPositionInitial(x/max(1,pixel_size), y/max(1,pixel_size));
-    const struct UserState *u = get_local_user_state_prediction();
-    lbKeyOn[KC_LCONTROL] = turn < 190;
+    lbKeyOn[KC_LCONTROL] = 1;
     if (turn < 175)
         local_state.roomspace_size = turn < 130 ? 5 : turn < 150 ? 8 : 3;
-    if (turn == 125 || turn == 145 || turn == 170)
+    static const struct { GameTurn at; int width; const char *name; } holds[] = {
+        {125,5,"hold"}, {145,8,"grow"}, {170,3,"shrink"}
+    };
+    if (stage < 3 && turn >= holds[stage].at)
     {
-        const int expected = turn == 125 ? 5 : turn == 145 ? 8 : 3;
-        rt_check(turn == 125 ? "hold" : turn == 145 ? "grow" : "shrink",
+        const int expected = holds[stage].width;
+        rt_check(holds[stage].name,
             u->roomspace_highlight_mode == roomspace_detection_mode &&
             u->roomspace_width == expected && u->roomspace_height == expected,
             "wanted %d, got %dx%d, mode %d, cursor %d", expected, u->roomspace_width,
-            u->roomspace_height, u->roomspace_highlight_mode, u->primary_cursor_state);
+            u->roomspace_height, u->primary_cursor_state);
+        ++stage;
     }
-    if (turn == 180) mouseControl(MActn_LBUTTONDOWN, &none);
-    if (turn == 183) mouseControl(MActn_LBUTTONUP, &none);
-    if (turn == 205)
+    if (!pressed && turn >= 180)
     {
-        rt_check("release", u->roomspace_highlight_mode != roomspace_detection_mode,
-            "mode after release %d", u->roomspace_highlight_mode);
-        rt_done();
+        mouseControl(MActn_LBUTTONDOWN, &none);
+        pressed = true;
+    }
+    else if (pressed && !released && turn >= 183)
+    {
+        mouseControl(MActn_LBUTTONUP, &none);
+        released = true;
     }
 }
 
@@ -4474,7 +4510,7 @@ static void rt_champion_server(void)
         rt_check("aura", a_here && b_here && (world_champion_aura(b) == 1) && (dmg == 102), "beside its Champion the Orc has %d "
             "Champions near and deals %ld of 100", b_here ? world_champion_aura(b) : -1, (long)dmg);
         rch.q = PLAYER_GOOD; /* (no other keeper here: the heroes take it; a neutral one would rejoin at the Heart) */
-        for (PlayerNumber q = 0; q < PLAYERS_MAX; q++)
+        for (PlayerNumber q = 0; q < PLAYERS_COUNT; q++)
             if ((q != h) && (q != PLAYER_GOOD) && (q != PLAYER_NEUTRAL) && player_exists(get_player(q)) &&
                 thing_exists(find_players_dungeon_heart(q)))
             {
@@ -7877,11 +7913,18 @@ static void rt_gemtiers_server(void)
     uint8_t old[142]={0};
     uint32_t head[]={0x324B534B,1,1,1,96,1};
     memcpy(old,head,sizeof(head));
-    old[26]=1; old[30]=8; old[44]=1; old[49]=WKSS_Used;
+    old[24]=(uint8_t)h; old[26]=1; old[30]=8;
+    /* The first ten bytes of the KSK2 set identify the wearer. Give the
+       legacy set to the test Troll so the next upkeep can still find it. */
+    const uint16_t worn_id=cc->keepsake_set;
+    memcpy(old+44,&worn_id,sizeof(worn_id));
+    memcpy(old+46,set,10);
     old[70]=2; old[74]=2; old[83]=WksSp_Speed;
     TbBool migrated=world_keepsake_load(old,sizeof(old));
-    rt_check("legacy_gems",migrated && game.world_keepsakes[0][0].grade==WKS_GRADE_CURSED &&
-        game.world_keepsake_sets[0].gem[0].spell==WksSp_Speed,"KSK2 black gem and worn Speed %d",migrated);
+    const struct WorldKeepsakeSet *worn=world_keepsake_set_of(t);
+    rt_check("legacy_gems",migrated && game.world_keepsakes[h][0].grade==WKS_GRADE_CURSED &&
+        worn && worn->born==(int32_t)t->creation_turn && worn->gem[0].spell==WksSp_Speed,
+        "KSK2 black gem and worn Speed %d",migrated);
     rt_done();
 }
 
@@ -9856,6 +9899,19 @@ static void rt_impreach_server(void)
         rir.bx0 = rir.bx1 - 14;
         rir.by0 = hy - 7;
         rir.by1 = hy + 7;
+        /* The west end can lie beyond the Heart's loaded pages. Painting
+           an absent page drops jobs before the reachability test sees them. */
+        world_load_chunks_round(rir.bx0 + 7, hy, 1);
+        for (MapSlabCoord y = rir.by0; y <= rir.by1; y++)
+        {
+            for (MapSlabCoord x = rir.bx0; x <= rir.bx1; x++)
+                if (!world_slab_loaded(x, y))
+                {
+                    rt_check("box_ready", false, "unloaded ground at (%d,%d)", (int)x, (int)y);
+                    rt_done();
+                    return;
+                }
+        }
         for (MapSlabCoord y = rir.by0; y <= rir.by1; y++)
         {
             for (MapSlabCoord x = rir.bx0; x <= rir.bx1; x++)
@@ -9868,6 +9924,14 @@ static void rt_impreach_server(void)
                     rt_ir_slab(neutral, h, x, y, SlbT_PATH);
             }
         }
+        int paths = 0;
+        for (MapSlabCoord y = rir.by0 + 1; y < rir.by1; y++)
+            for (MapSlabCoord x = rir.bx0 + 2; x < rir.bx1; x += 2)
+                if (get_slabmap_block(x, y)->kind == SlbT_PATH &&
+                    slabmap_owner(get_slabmap_block(x - 1, y)) == h &&
+                    slabmap_owner(get_slabmap_block(x + 1, y)) == h)
+                    paths++;
+        rt_check("box_ready", paths == 78, "%d of 78 paths between strips of claimed ground", paths);
         /* the corridor: east out of the heart room, claimed ground between earth walls, an earth wall at its end */
         const int hroom = get_slabmap_block(hx, hy)->room_index;
         int n = 1;
@@ -13027,6 +13091,8 @@ static void rt_trades(void)
     sl->cr_model = t->model;
     sl->cr_level = 1;
     sl->creation_turn = t->creation_turn;
+    sl->cr_health = t->health;
+    sl->cr_max_hp = creature_control_get_from_thing(t)->max_health;
     const struct WorldTradeSlot offer = *sl;
     const uint32_t shown = s->revision;
     world_trade_confirm(s, 0, shown);
@@ -13043,13 +13109,55 @@ static void rt_trades(void)
     rt_trade_accept(s);
     rt_check("identity", s->error && t->owner == q, "replacement stays with %d", t->owner);
     sl->creation_turn = t->creation_turn;
+    struct CreatureControl *archer = creature_control_get_from_thing(t);
+    sl->cr_health = t->health;
+    sl->cr_max_hp = archer->max_health;
+    const uint32_t healthy = s->revision;
+    world_trade_confirm(s, 0, healthy);
+    t->health = 1;
+    world_trade_confirm(s, 1, healthy);
+    rt_check("injury", s->active && s->error && t->owner == q && s->revision != healthy &&
+        !s->side[0].accepted && !s->side[1].accepted && sl->cr_health == 1,
+        "revision %u to %u HP %ld owner %d", healthy, s->revision, (long)sl->cr_health, t->owner);
+    if (!s->active) { rt_done(); return; }
+    const uint32_t hurt = s->revision;
+    world_trade_confirm(s, 0, hurt);
+    archer->max_health++;
+    world_trade_confirm(s, 1, hurt);
+    rt_check("maxhp", s->active && s->error && s->revision != hurt && sl->cr_max_hp == archer->max_health &&
+        !s->side[0].accepted && !s->side[1].accepted, "new maximum %ld", (long)sl->cr_max_hp);
+    const uint32_t unpaid = s->revision;
+    world_trade_confirm(s, 1, unpaid);
+    archer->paydays_owed = 2;
+    archer->paydays_advanced = -1;
+    world_trade_confirm(s, 0, unpaid);
+    rt_check("paychange", s->active && s->error && s->revision != unpaid && t->owner == q &&
+        !s->side[0].accepted && !s->side[1].accepted, "revision %u to %u", unpaid, s->revision);
     const int orig = d->max_creatures_attracted;
     d->max_creatures_attracted = d->num_active_creatrs;
     rt_trade_accept(s);
-    rt_check("limit", s->error && t->owner == q, "at limit %d error %d", d->max_creatures_attracted, s->error);
+    rt_check("limit", s->error && t->owner == q && archer->paydays_owed == 2 && archer->paydays_advanced == -1, "at limit %d error %d", d->max_creatures_attracted, s->error);
     d->max_creatures_attracted = orig;
-    rt_trade_accept(s);
+    const uint32_t healing = s->revision;
+    world_trade_confirm(s, 0, healing);
+    t->health++; /* Healing need not interrupt a sale. */
+    world_trade_confirm(s, 1, healing);
     rt_check("transfer", !s->active && !s->error && t->owner == p, "received by %d error %d", t->owner, s->error);
+    rt_check("wages", t->owner == p && archer->paydays_owed == 2 && archer->paydays_advanced == -1 &&
+        a-10 == other->total_money_owned && b+10 == d->total_money_owned,
+        "owed %u advanced %d", (unsigned)archer->paydays_owed, (int)archer->paydays_advanced);
+    s->active = 1;
+    t = create_creature(&pos, get_id(creature_desc,"ARCHER"), q);
+    if (!thing_exists(t)) { rt_check("setup", false, "prepaid archer"); rt_done(); return; }
+    archer = creature_control_get_from_thing(t);
+    *sl = offer;
+    sl->ref_id = t->index;
+    sl->creation_turn = t->creation_turn;
+    archer->paydays_advanced = 2;
+    world_trade_confirm(s, 0, s->revision); /* Refresh terms after prepayment. */
+    rt_trade_accept(s);
+    rt_check("prepaid", !s->active && t->owner == p && !archer->paydays_owed && archer->paydays_advanced == 2,
+        "owner %d advanced %d", t->owner, (int)archer->paydays_advanced);
     s->active = 1; /* a new invitation */
     rt_book_room(q, x+3, y-1, RoK_PRISON, 3);
     rt_book_room(p, x-1, y+3, RoK_PRISON, 3);
@@ -13062,6 +13170,15 @@ static void rt_trades(void)
     sl->cr_model = t->model;
     sl->cr_level = 1;
     sl->creation_turn = t->creation_turn;
+    sl->cr_health = t->health;
+    sl->cr_max_hp = cc->max_health;
+    const uint32_t captive = s->revision;
+    world_trade_confirm(s, 0, captive);
+    t->health--;
+    world_trade_confirm(s, 1, captive);
+    rt_check("hurtprison", s->active && s->error && s->revision != captive && before == cc->work_room_id &&
+        !s->side[0].accepted && !s->side[1].accepted && sl->cr_health == t->health,
+        "captivity room %d HP %ld", cc->work_room_id, (long)sl->cr_health);
     struct Room *dest = slab_room_get(x, y+4);
     struct Thing *second = create_creature(&pos, t->model, PLAYER_NEUTRAL);
     if (!room_exists(dest) || !thing_exists(second) || !creature_arrived_at_prison(second))
@@ -13070,6 +13187,8 @@ static void rt_trades(void)
     dest->total_capacity = dest->used_capacity + get_required_room_capacity_for_job(Job_CAPTIVITY, t->model);
     sl[1] = *sl;
     sl[1].ref_id = second->index;
+    sl[1].cr_health = second->health;
+    sl[1].cr_max_hp = creature_control_get_from_thing(second)->max_health;
     rt_trade_accept(s);
     rt_check("batch", s->error && before == cc->work_room_id &&
         before == creature_control_get_from_thing(second)->work_room_id && !dest->used_capacity,
@@ -15022,6 +15141,29 @@ static void rt_seek_server(void)
 }
 
 
+/* Presentation colours belong to the viewer. The dedicated server has
+   stock slot colours and only supplies the five authored identities. */
+static void rt_spfive_client(void)
+{
+    if (game.play_gameturn < 100) return;
+    int matches = 0;
+    unsigned seen = 0;
+    for (PlayerNumber p = 0; p < PLAYERS_COUNT; ++p)
+    {
+        const int col = world_crown_colour(p);
+        if (col > 0 && col < COLOURS_COUNT && world_display_colour(p) == col &&
+            world_player_identity(p) >= 1000)
+        {
+            seen |= 1u << col;
+            ++matches;
+        }
+    }
+    const unsigned expected = (1u<<1) | (1u<<2) | (1u<<3) | (1u<<6) | (1u<<8);
+    if ((matches != 5 || seen != expected) && game.play_gameturn < 288) return;
+    rt_check("colours", matches == 5 && seen == expected, "%d matching Keepers, families %x", matches, seen);
+    rt_done();
+}
+
 static void rt_spfive_server(void)
 {
     static int64_t x, y;
@@ -15141,7 +15283,7 @@ static void rt_spfive_server(void)
             for (int a = -1; a <= 1; ++a)
                 if (find_from_task_list_by_slab(p,hx+a,gy) >= 0 && world_crown_ground(p,hx+a,gy,true)) gems++;
             if (!world_crown_ground(p,bx,by,false) && world_crown_ground(p,cx,cy,false) &&
-                !world_crown_ground(p,cx,cy,true) && world_display_colour(p) == world_crown_colour(p)) bounded++;
+                !world_crown_ground(p,cx,cy,true)) bounded++;
             if (is_task_in_progress(get_computer_player(p), CTT_MagicCallToArms)) ++orders;
         }
         rt_check("mines", gems == 15 && bounded == 5,"%d gem marks, %d bounded",gems,bounded);
@@ -15199,6 +15341,20 @@ static void rt_spfive_server(void)
         rt_check("portals", portals==5 && raised==10, "%d owned portals, %d veterans",portals,raised);
         rt_check("rooms", sized==5,"%d fully sized keeps",sized);
     }
+    if (t > 184 && t < 272)
+    {
+        /* A due portal recalculates every keeper's generation interval.
+           Keep the fixture's shortened wait for each unfilled vacancy,
+           leaving the real last-attempt time and eligibility checks intact. */
+        for (PlayerNumber p = 0; p < PLAYERS_COUNT; ++p)
+        {
+            const int col = world_crown_colour(p);
+            if (!col) continue;
+            struct Dungeon *d = get_players_num_dungeon(p);
+            if ((int)d->lvstats.creatures_attracted == arrivals[col])
+                d->turns_between_entrance_generation = 20;
+        }
+    }
     if (t == 272)
     {
         int trained = 0, recovered = 0, promoted = 0;
@@ -15243,8 +15399,13 @@ static void rt_spfive_server(void)
     if (t == 360)
     {
         rt_check("limit", !allies && gates == 3, "%d alliances %d gates",allies,gates);
-        if (thing_exists(thing_get(scout)))
-            move_thing_in_map(thing_get(scout), &find_players_dungeon_heart(rt_human())->mappos);
+        struct Thing *watcher = thing_get(scout);
+        struct Thing *heart = find_players_dungeon_heart(rt_human());
+        if (thing_exists(watcher) && thing_exists(heart))
+        {
+            move_thing_in_map(watcher, &heart->mappos);
+            reset_interpolation_of_thing(watcher);
+        }
     }
     if (t == 368)
     {
@@ -15256,6 +15417,7 @@ static void rt_spfive_server(void)
             pos.y.val = subtile_coord_center(slab_subtile_center(sy));
             pos.z.val = get_floor_height_at(&pos);
             move_thing_in_map(thing_get(scout), &pos);
+            reset_interpolation_of_thing(thing_get(scout));
         }
     }
     if (t == 376)
@@ -16331,7 +16493,9 @@ static void rt_tradechat_client(void)
         rt_check("focus",(get_local_user_state()->init_flags&UsrIF_NewMPMessage)!=0,"Enter opens chat over trade");
         snprintf(local_state.mp_message_text,PLAYER_MP_MESSAGE_LEN,"Trade test %d",my_player_number);
     }
-    if (t==250 && getenv("KFX_TEST_LOOPBACK")) take_screenshot("scrshots/tradechat.png");
+    /* Both loopback clients can share one screenshots directory. */
+    if (t==250 && my_player_number==1 && getenv("KFX_TEST_LOOPBACK"))
+        take_screenshot("scrshots/tradechat.png");
     if (t==265) lbKeyOn[KC_RETURN]=1;
     if (t==290)
         rt_check("sent",!(get_local_user_state()->init_flags&UsrIF_NewMPMessage) &&
@@ -17410,7 +17574,7 @@ static const struct RtScenario rt_scenarios[] = {
     {"speclipseview",rt_eclipseview_server,NULL,NULL},
     {"spseekview",rt_seekview_server,rt_seekview_client,NULL},
     {"spseek",rt_seek_server,NULL,NULL},
-    {"spfive",rt_spfive_server,NULL,NULL},
+    {"spfive",rt_spfive_server,rt_spfive_client,NULL},
     {"spcinder",rt_spcinder_server,NULL,NULL},
     {"spwards",rt_spwards_server,NULL,NULL},
     {"spendgame",rt_spendgame_server,NULL,NULL},
@@ -17472,6 +17636,7 @@ static const struct RtScenario rt_scenarios[] = {
     {"customworld", rt_customworld_server, NULL, NULL},
     {"gemcircles", rt_gemcircles_server, NULL, NULL},
     {"biome", rt_biome_server, rt_biome_client, NULL},
+    {"biome9", rt_biome_server, rt_biome_client, NULL},
     {"workshop", rt_workshop_server, NULL, NULL},
     {"levels", rt_levels_server, NULL, NULL},
     {"names", rt_names_server, rt_names_client, NULL},

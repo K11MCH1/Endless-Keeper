@@ -146,7 +146,7 @@ static TbBool iv_star_tried;
    colour (fxdata/ui_icons/Keepsakes/<model stem>.png, cropped), and each shrunk to the size drawn */
 static unsigned char *iv_pic_px[WKS_COLOURS], *iv_pic_small[WKS_COLOURS];
 static int iv_pic_w[WKS_COLOURS], iv_pic_h[WKS_COLOURS], iv_pic_sw[WKS_COLOURS], iv_pic_sh[WKS_COLOURS];
-static TbBool iv_pic_tried;
+static TbBool iv_pic_tried[WKS_COLOURS];
 
 /******************************************************************************/
 
@@ -517,29 +517,47 @@ static void iv_gem_flat(struct UiCanvas *c, float cx, float cy, float s, int gra
 }
 
 
-static void iv_pics_load(void)
+/* Load just the colours in use. Grades VIII and IX tint the same cropped
+   clear diamond. Keep that source untouched for Grade I and both UIs. */
+static void iv_pic_load(int k)
 {
-    if (iv_pic_tried)
+    if (iv_pic_tried[k])
         return;
-    iv_pic_tried = true;
-    for (int k = 0; k < WKS_COLOURS; k++)
+    iv_pic_tried[k] = true;
+    if (k < 8)
     {
         char rel[96];
         snprintf(rel, sizeof(rel), "ui_icons/Keepsakes/%s.png", world_keepsake_model_stem(k));
         iv_pic_px[k] = world_png_rgba_read(prepare_file_path(FGrp_FxData, rel), &iv_pic_w[k], &iv_pic_h[k]);
-        if (iv_pic_px[k] && k>=8) {
-            for (int i=0;i<iv_pic_w[k]*iv_pic_h[k];i++) {
-                unsigned char *px=iv_pic_px[k]+4*i;
-                float hue=6.28f*((float)(i%iv_pic_w[k])/iv_pic_w[k]+0.3f*(i/iv_pic_w[k])/iv_pic_h[k]);
-                for (int j=0;j<3;j++) {
-                    float tint=k==8 ? (j==0 ? 0.09f : 1.0f) : 0.68f+0.32f*cosf(hue-2.0944f*j);
-                    px[j]=(unsigned char)(px[j]*tint);
-                }
-            }
-        }
         if (iv_pic_px[k] == NULL)
             SYNCLOG("Keepsakes: no picture fxdata/%s (the Inventory draws that colour flat)", rel);
+        return;
     }
+    iv_pic_load(0);
+    if (!iv_pic_px[0])
+        return;
+    const int w = iv_pic_w[0], h = iv_pic_h[0];
+    unsigned char *out = malloc((size_t)w * h * 4);
+    if (!out)
+        return;
+    memcpy(out, iv_pic_px[0], (size_t)w * h * 4);
+    iv_pic_px[k] = out;
+    iv_pic_w[k] = w;
+    iv_pic_h[k] = h;
+    if (k == 8)
+    {
+        for (int i = 0; i < w*h; ++i)
+            out[i*4] = (unsigned char)(out[i*4] * 0.09f);
+        return;
+    }
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x)
+        {
+            unsigned char *px = out + (y*w+x)*4;
+            const float hue = 6.28f * ((float)x / w + 0.3f * y / h);
+            for (int j = 0; j < 3; ++j)
+                px[j] = (unsigned char)(px[j] * (0.68f + 0.32f * cosf(hue - 2.0944f*j)));
+        }
 }
 
 /** A picture shrunk to dw x dh by averaging its pixels (weighed by their alpha; straight alpha in and out): ui_image
@@ -555,7 +573,9 @@ static unsigned char *iv_shrink(const unsigned char *src, int sw, int sh, int dw
         for (int x = 0; x < dw; x++)
         {
             const int sx0 = (int)((int64_t)x * sw / dw), sx1 = max(sx0 + 1, (int)((int64_t)(x + 1) * sw / dw));
-            uint32_t r = 0, g = 0, b = 0, a = 0, n = 0;
+            // A 1024px override shrunk to a tiny slot can exceed 32-bit colour sums.
+            uint64_t r = 0, g = 0, b = 0;
+            uint32_t a = 0, n = 0;
             for (int yy = sy0; yy < min(sy1, sh); yy++)
                 for (int xx = sx0; xx < min(sx1, sw); xx++)
                 {
@@ -594,8 +614,8 @@ static const char *iv_roman(int n)
 
 static void iv_gem(struct UiCanvas *c, float cx, float cy, float s, int grade)
 {
-    iv_pics_load();
     const int k = world_keepsake_grade_colour(grade);
+    iv_pic_load(k);
     if ((iv_pic_px[k] == NULL) || (iv_pic_w[k] <= 0) || (iv_pic_h[k] <= 0))
     {
         iv_gem_flat(c, cx, cy, s, grade);
@@ -767,6 +787,10 @@ static void iv_paint(struct UiCanvas *c, const struct UmStyle *st, int m, TbBool
         {
             const int k = (iv_first + r) * IV_COLS + col;
             const float x0 = IV_GX + (IV_S + IV_G) * (float)col, y0 = IV_GY + (IV_S + IV_G) * (float)r;
+            /* Include the selection glow and frame when culling unchanged cells. */
+            if (RX(x0 + IV_S + 10) + 2 <= c->clip_x0 || RX(x0 - 10) - 2 >= c->clip_x1 ||
+                RX(y0 + IV_S + 10) + 2 <= c->clip_y0 || RX(y0 - 10) - 2 >= c->clip_y1)
+                continue;
             um_well(c, st, RX(x0), RX(y0), RX(x0 + IV_S), RX(y0 + IV_S), rad);
             if (k >= iv_n)
             {
@@ -1179,7 +1203,7 @@ void world_inventory_classic_gem(int x, int y, int size, int grade)
     if (!tried[k])
     {
         /* The 256px source is one pixel wider than an 8-bit sprite can store. */
-        iv_pics_load();
+        iv_pic_load(k);
         tried[k] = true;
         if (iv_pic_px[k])
         {

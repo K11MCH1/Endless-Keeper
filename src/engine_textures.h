@@ -48,7 +48,7 @@ extern "C" {
 /******************************************************************************/
 
 /* Endless Keeper (2026-12-03): the level's own tile set (set 0; also scratch for the land view and torture screen).
- * The other 31 sets are loaded the first time something draws them (texture_set_ensure); until then their
+ * Other sets load on first draw or in advance for menu scenery (texture_set_ensure). Until then their
  * block_ptrs show set 0. The game used to load all 32 (36 MB, 64 files) at every level start. */
 extern unsigned char block_mem[TEXTURE_BLOCKS_STAT_COUNT * 32 * 32];
 extern unsigned char *block_ptrs[TEXTURE_VARIATIONS_COUNT * TEXTURE_BLOCKS_COUNT];

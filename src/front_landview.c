@@ -209,7 +209,7 @@ TbBool init_netfont_palette_remap(char* land_view)
 {
     const char *fname  = prepare_file_fmtpath(FGrp_LandView, "%s.pal", land_view);
 
-    if (LbFileLoadAt(fname, netfont_source_palette) != PALETTE_SIZE)
+    if (!LbFileLoadExact(fname, netfont_source_palette, PALETTE_SIZE))
     {
         ERRORLOG("Unable to load rgmap00.PAL for NETFONT");
         return false;
@@ -974,7 +974,7 @@ TbBool load_map_and_window(LevelNumber lvnum)
         ERRORLOG("Not enough memory in game structure for Land Map background \"%s.raw\"",land_view);
         return false;
     }
-    if (LbFileLoadAt(fname, &game.land_map_start) != flen)
+    if (!LbFileLoadExact(fname, &game.land_map_start, flen))
     {
         ERRORLOG("Unable to load Land Map background \"%s.raw\"",land_view);
         return false;
@@ -1003,7 +1003,7 @@ TbBool load_map_and_window(LevelNumber lvnum)
     map_window_len -= WINDOW_Y_SIZE*sizeof(int32_t);
     // Load palette
     fname = prepare_file_fmtpath(FGrp_LandView,"%s.pal",land_view);
-    if (LbFileLoadAt(fname, frontend_palette) != PALETTE_SIZE)
+    if (!LbFileLoadExact(fname, frontend_palette, PALETTE_SIZE))
     {
         ERRORLOG("Unable to load Land Map palette \"%s.pal\"",land_view);
         unload_map_and_window();

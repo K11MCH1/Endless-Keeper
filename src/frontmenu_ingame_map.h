@@ -36,6 +36,8 @@ extern unsigned char grabbed_small_map;
 extern long clicked_on_small_map;
 /******************************************************************************/
 void panel_map_update(long x, long y, long w, long h);
+void panel_map_batch_begin(void);
+void panel_map_batch_end(void);
 unsigned short panel_map_code_at(MapSubtlCoord stl_x, MapSubtlCoord stl_y);
 /** What a panel colour code (panel_map_update_subtile) shows; the full-screen map draws remembered parts of
  *  an endless world from these codes. */

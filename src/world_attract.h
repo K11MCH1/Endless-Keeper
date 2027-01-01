@@ -32,7 +32,8 @@ struct AttractShared {
     uint32_t fade;           /* 0 (clear) .. 255 (black): the director's cut between scenes */
     char caption[128];       /* what is going on */
     uint32_t mode;           /* 0: the launcher's battles; 1: scenery, the game's own main menu (2026-12-07) */
-    uint32_t reserved[15];
+    uint32_t scenery_millihz; /* fractional cadence in a formerly reserved word */
+    uint32_t reserved[14];
 };
 /* what the director plays */
 #define ATTRACT_MODE_BATTLES 0 /* the launcher's background: battles by the keeper's dungeon */
@@ -45,6 +46,7 @@ void world_attract_configure(const char *shared_name);
 int world_attract_active(void);
 /** The background plays quiet scenes for the game's main menu (ATTRACT_MODE_SCENERY). */
 int world_attract_scenery(void);
+double world_attract_frame_rate(int cap);
 /** The chunk manager's wanted set (world_stream.c): the ground of the scene shown and of the next one (scenery only). */
 void world_attract_want_chunks(void (*want)(int64_t wx, int64_t wy, int r));
 /** Every world turn: the director. */

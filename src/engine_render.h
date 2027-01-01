@@ -243,6 +243,8 @@ TbBool resolve_keepersprite_draw_data(unsigned short anim_sprite, short angle,
 void draw_held_creature_sprite(const struct Thing *thing, short x, short y, unsigned short sprite,
     unsigned char frame, long scale);
 TbBool creature_model_draw_held(struct Thing *thing, short x, short y, long scale);
+/** Stage a forest model for upcoming menu scenery. False when there is no more work. */
+TbBool engine_prepare_forest_model(void);
 TbBool resolve_keepersprite_cursor_geometry(short x, short y, unsigned short kspr_base,
     short kspr_angle, unsigned char sprgroup, long scale,
     struct SpriteScale *out_scale,

@@ -25,6 +25,16 @@ const uint8_t* Find(const uint8_t* src, int stride);
 /** A code's step per unit (the shader's RELIEF_STEP must match). */
 constexpr float kStep = 0.8f / 127.0f;
 
+/** Colour marks stay flat even when a tile has relief. One bit per texel,
+ *  plus empty rows above and below for the one-texel rim. */
+class OwnerMarks {
+public:
+    void Compare(const uint8_t* a, const uint8_t* b, int stride);
+    void Flatten(uint8_t* dst, int stride) const;
+private:
+    uint32_t rows[34] = {};
+};
+
 /** Forgets the per-pointer cache (the level's textures were loaded again). */
 void ForgetCache();
 

@@ -17,6 +17,9 @@
 #include <android/font_matcher.h>
 #endif
 #include <math.h>
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,7 +47,7 @@ TbBool ui_canvas_size(struct UiCanvas *c, int w, int h)
 
 TbBool ui_canvas_size_raw(struct UiCanvas *c, int w, int h)
 {
-    if ((w <= 0) || (h <= 0))
+    if ((w <= 0) || (h <= 0) || (size_t)w > (size_t)PTRDIFF_MAX / 4 / (size_t)h)
         return false;
     if ((c->px == NULL) || ((size_t)c->w * (size_t)c->h < (size_t)w * (size_t)h))
     {
@@ -222,6 +225,12 @@ static void blend_run(unsigned char *p, int n, UiColour col)
     const unsigned r = ((col >> 16) & 0xFF) * a, g = ((col >> 8) & 0xFF) * a, bl = (col & 0xFF) * a, ia = 255 - a;
     if (a == 255)
     {
+#if defined(__SSE2__)
+        const __m128i pixel = _mm_set1_epi32((int)(0xff000000u | ((col & 255) << 16) |
+            (col & 0xff00) | ((col >> 16) & 255)));
+        for (; n >= 4; n -= 4, p += 16)
+            _mm_storeu_si128((__m128i *)p, pixel);
+#endif
         for (int i = 0; i < n; i++, p += 4)
         {
             p[0] = (unsigned char)((col >> 16) & 0xFF);
@@ -231,6 +240,26 @@ static void blend_run(unsigned char *p, int n, UiColour col)
         }
         return;
     }
+#if defined(__SSE2__)
+    /* Four RGBA pixels per iteration. For 0 <= x <= 255*255,
+       ((x + 128) * 257) >> 16 equals the rounded division (x + 127) / 255.
+       The largest weighted sum plus the bias still fits an unsigned word. */
+    if (n >= 4)
+    {
+        const __m128i zero = _mm_setzero_si128();
+        const __m128i rgba = _mm_setr_epi16((col >> 16) & 255, (col >> 8) & 255, col & 255, 255,
+            (col >> 16) & 255, (col >> 8) & 255, col & 255, 255);
+        const __m128i src = _mm_add_epi16(_mm_mullo_epi16(rgba, _mm_set1_epi16((short)a)), _mm_set1_epi16(128));
+        const __m128i inv = _mm_set1_epi16((short)ia), scale = _mm_set1_epi16(257);
+        for (; n >= 4; n -= 4, p += 16)
+        {
+            const __m128i pixels = _mm_loadu_si128((const __m128i *)p);
+            const __m128i lo = _mm_add_epi16(src, _mm_mullo_epi16(_mm_unpacklo_epi8(pixels, zero), inv));
+            const __m128i hi = _mm_add_epi16(src, _mm_mullo_epi16(_mm_unpackhi_epi8(pixels, zero), inv));
+            _mm_storeu_si128((__m128i *)p, _mm_packus_epi16(_mm_mulhi_epu16(lo, scale), _mm_mulhi_epu16(hi, scale)));
+        }
+    }
+#endif
     for (int i = 0; i < n; i++, p += 4)
     {
         p[0] = (unsigned char)((r + p[0] * ia + 127) / 255);
@@ -248,31 +277,65 @@ static void bounds(const struct UiCanvas *c, float x0, float y0, float x1, float
     *iy1 = min(c->clip_y1, (int)ceilf(y1));
 }
 
-void ui_fill_rrect(struct UiCanvas *c, float x0, float y0, float x1, float y1, float radius, UiColour c0, UiColour c1,
-    TbBool horizontal)
+struct FillRows {
+    const struct UiCanvas *canvas;
+    struct RRect box;
+    float x0, y0, x1, y1;
+    UiColour c0, c1;
+    int left, right, top;
+    TbBool horizontal, repeat;
+};
+
+static void fill_rows(uint32_t start, uint32_t end, uint32_t thread, void *args)
 {
-    if ((c->px == NULL) || (x1 <= x0) || (y1 <= y0))
-        return;
-    const struct RRect b = rrect(x0, y0, x1, y1, radius);
-    int ix0, iy0, ix1, iy1;
-    bounds(c, x0, y0, x1, y1, &ix0, &iy0, &ix1, &iy1);
+    (void)thread;
+    const struct FillRows *f = args;
+    const struct UiCanvas *c = f->canvas;
+    const struct RRect b = f->box;
+    const int ix0 = f->left, ix1 = f->right, iy0 = f->top + (int)start, iy1 = f->top + (int)end;
+    const float x0 = f->x0, y0 = f->y0, x1 = f->x1, y1 = f->y1;
+    const UiColour c0 = f->c0, c1 = f->c1;
+    const TbBool horizontal = f->horizontal, repeat = f->repeat;
+    const TbBool copy_ramp = horizontal && (c0 >> 24) == 255 && (c1 >> 24) == 255;
+    int last_left = 0, last_right = 0;
+    /* A repeated ramp must start with a fresh row inside each job. */
     for (int y = iy0; y < iy1; y++)
     {
+        if (repeat && y > iy0)
+        {
+            const size_t stride = (size_t)c->w * 4;
+            unsigned char *row = c->px + (size_t)y * stride + (size_t)ix0 * 4;
+            memcpy(row, row - stride, (size_t)(ix1 - ix0) * 4);
+            continue;
+        }
         const float py = (float)y + 0.5f;
         const UiColour row = horizontal ? c0 : mix(c0, c1, clamp01((py - y0) / (y1 - y0)));
         unsigned char *p = c->px + ((size_t)y * (size_t)c->w + (size_t)ix0) * 4;
         int xa = 0, xb = 0;
-        const TbBool span = !horizontal && rrect_deep_span(&b, py, 1.0f, &xa, &xb);
+        const TbBool span = (!horizontal || copy_ramp) && rrect_deep_span(&b, py, 1.0f, &xa, &xb);
         if (span)
         {
             xa = max(xa, ix0);
             xb = min(xb, ix1);
         }
+        if (copy_ramp)
+        {
+            // Only the fully covered intersection of consecutive rows is
+            // identical. Rounded and fractional edges still blend below.
+            const int left = xa, right = xb;
+            xa = max(xa, last_left);
+            xb = min(xb, last_right);
+            last_left = left;
+            last_right = right;
+        }
         for (int x = ix0; x < ix1; x++, p += 4)
         {
             if (span && (x == xa) && (xb > xa))
             {
-                blend_run(p, xb - xa, row);
+                if (copy_ramp)
+                    memcpy(p, p - (size_t)c->w * 4, (size_t)(xb - xa) * 4);
+                else
+                    blend_run(p, xb - xa, row);
                 p += (size_t)(xb - xa - 1) * 4;
                 x = xb - 1;
                 continue;
@@ -284,6 +347,37 @@ void ui_fill_rrect(struct UiCanvas *c, float x0, float y0, float x1, float y1, f
                 blend(p, col, cov);
         }
     }
+}
+
+void ui_fill_rrect(struct UiCanvas *c, float x0, float y0, float x1, float y1, float radius, UiColour c0, UiColour c1,
+    TbBool horizontal)
+{
+    if ((c->px == NULL) || (x1 <= x0) || (y1 <= y0))
+        return;
+    int ix0, iy0, ix1, iy1;
+    bounds(c, x0, y0, x1, y1, &ix0, &iy0, &ix1, &iy1);
+    if (ix0 >= ix1 || iy0 >= iy1)
+        return;
+    /* An opaque horizontal ramp on integer boundaries has identical rows even
+       when clipped. Rounded edges and partial coverage still blend normally. */
+    const TbBool opaque_box = radius == 0 && (c0 >> 24) == 255 && (c1 >> 24) == 255 &&
+        x0 == floorf(x0) && x1 == floorf(x1) && y0 == floorf(y0) && y1 == floorf(y1);
+    if (opaque_box && c0 == c1)
+    {
+        /* The map preview has thousands of small, solid colour runs. */
+        for (int y = iy0; y < iy1; ++y)
+            blend_run(c->px + ((size_t)y * c->w + ix0) * 4, ix1 - ix0, c0);
+        return;
+    }
+    struct FillRows rows = {c, rrect(x0, y0, x1, y1, radius), x0, y0, x1, y1, c0, c1,
+        ix0, ix1, iy0, horizontal, horizontal && opaque_box};
+    const int w = ix1 - ix0, h = iy1 - iy0;
+    /* Dispatch only large clipped areas. Small panels cost less on the
+       caller, as do solid fills and whole-canvas memset. */
+    if (c->parallel_for && (size_t)w * h >= 327680 && h >= 8)
+        c->parallel_for(h, max(4, 32768 / w), fill_rows, &rows);
+    else
+        fill_rows(0, h, 0, &rows);
 }
 
 void ui_stroke_rrect(struct UiCanvas *c, float x0, float y0, float x1, float y1, float radius, float width, UiColour col)
@@ -327,6 +421,32 @@ static inline float falloff(float d, float spread)
     return t * t * t;
 }
 
+/* Above and below the straight edges, alpha is constant across a row.
+   A shadow uses source-over. A glow adds colour without changing alpha. */
+static void soft_run(unsigned char *p, int n, UiColour col, unsigned a, TbBool light)
+{
+    if (!a)
+        return;
+    if (!light)
+    {
+        blend_run(p, n, (col & 0x00ffffffu) | (a << 24));
+        return;
+    }
+#if defined(__SSE2__)
+    const unsigned r = (((col >> 16) & 255) * a + 127) / 255;
+    const unsigned g = (((col >> 8) & 255) * a + 127) / 255;
+    const unsigned b = ((col & 255) * a + 127) / 255;
+    const __m128i rgb = _mm_set1_epi32((int)(r | (g << 8) | (b << 16)));
+    for (; n >= 4; n -= 4, p += 16)
+    {
+        const __m128i old = _mm_loadu_si128((const __m128i *)p);
+        _mm_storeu_si128((__m128i *)p, _mm_adds_epu8(old, rgb));
+    }
+#endif
+    for (; n > 0; --n, p += 4)
+        blend_a(p, col, a, true);
+}
+
 static void soft_rrect(struct UiCanvas *c, float x0, float y0, float x1, float y1, float radius, float spread, float dy,
     UiColour col, TbBool light)
 {
@@ -340,7 +460,9 @@ static void soft_rrect(struct UiCanvas *c, float x0, float y0, float x1, float y
         return;
     const float ca = (float)(col >> 24);
     /* the side bands' strength by column: the box and its cast share their x */
-    unsigned char *colf = (unsigned char *)malloc((size_t)(ix1 - ix0));
+    unsigned char local[512];
+    const size_t columns = (size_t)(ix1 - ix0);
+    unsigned char *colf = columns <= sizeof(local) ? local : malloc(columns);
     if (colf == NULL)
         return;
     for (int x = ix0; x < ix1; x++)
@@ -378,9 +500,7 @@ static void soft_rrect(struct UiCanvas *c, float x0, float y0, float x1, float y
             /* above or below the box (and its cast): one strength for the straight zone's run */
             const float dc = fabsf(py - cast.cy) - cast.hh, db = fabsf(py - box.cy) - box.hh;
             const unsigned a = (unsigned)(ca * falloff(dc, spread) * clamp01(db + 0.5f) + 0.5f);
-            if (a > 0)
-                for (int x = sx0; x < sx1; x++)
-                    blend_a(row + (size_t)x * 4, col, a, light);
+            soft_run(row + (size_t)sx0 * 4, sx1 - sx0, col, a, light);
             done0 = sx0;
             done1 = sx1;
         }
@@ -405,7 +525,8 @@ static void soft_rrect(struct UiCanvas *c, float x0, float y0, float x1, float y
             blend_a(row + (size_t)x * 4, col, (unsigned)(ca * falloff(d, spread) * outside + 0.5f), light);
         }
     }
-    free(colf);
+    if (colf != local)
+        free(colf);
 }
 
 void ui_shadow_rrect(struct UiCanvas *c, float x0, float y0, float x1, float y1, float radius, float spread, float dy,
@@ -439,52 +560,77 @@ void ui_line_fade(struct UiCanvas *c, float x0, float y, float x1, float thickne
     }
 }
 
-void ui_image(struct UiCanvas *c, int x, int y, int w, int h, const unsigned char *rgba, int sw, int sh, float radius)
+/* Sample the same nearest pixel as floor((px-x)*sw/w). Keep the quotient
+   and the remainder across a row so a clipped image needs one division at
+   the left edge instead of one 64-bit division per destination pixel. */
+static void image_blit(struct UiCanvas *c, int x, int y, int w, int h, const unsigned char *rgba,
+    int sw, int sh, float radius, float gain)
 {
-    if ((c->px == NULL) || (rgba == NULL) || (w <= 0) || (h <= 0) || (sw <= 0) || (sh <= 0))
+    if (!c->px || !rgba || w <= 0 || h <= 0 || sw <= 0 || sh <= 0 ||
+        (size_t)sw > (size_t)PTRDIFF_MAX / 4 / (size_t)sh)
         return;
-    const struct RRect b = rrect((float)x, (float)y, (float)(x + w), (float)(y + h), radius);
+    const int64_t right = (int64_t)x + w, bottom = (int64_t)y + h;
     const int ix0 = max(c->clip_x0, x), iy0 = max(c->clip_y0, y);
-    const int ix1 = min(c->clip_x1, x + w), iy1 = min(c->clip_y1, y + h);
-    for (int py = iy0; py < iy1; py++)
+    const int ix1 = (int)min(c->clip_x1, right), iy1 = (int)min(c->clip_y1, bottom);
+    if (ix0 >= ix1 || iy0 >= iy1)
+        return;
+    const struct RRect b = rrect((float)x, (float)y, (float)right, (float)bottom, radius);
+    const uint64_t first = (uint64_t)(ix0 - x) * sw;
+    const unsigned sx0 = (unsigned)(first / (unsigned)w), rem0 = (unsigned)(first % (unsigned)w);
+    const unsigned step = sw / w, extra = sw % w;
+    unsigned char lit[256];
+    if (gain != 1.0f)
     {
-        const int sy = min(sh - 1, (int)(((int64_t)(py - y) * sh) / h));
-        unsigned char *p = c->px + ((size_t)py * (size_t)c->w + (size_t)ix0) * 4;
-        for (int px = ix0; px < ix1; px++, p += 4)
+        gain = gain > 0.0f ? min(gain, 255.0f) : 0.0f;
+        for (int i = 0; i < 256; ++i)
+            lit[i] = (unsigned char)min(255, (int)((float)i * gain + 0.5f));
+    }
+    for (int py = iy0; py < iy1; ++py)
+    {
+        const size_t sy = (size_t)(((int64_t)(py - y) * sh) / h);
+        const unsigned char *row = rgba + sy * sw * 4;
+        unsigned char *p = c->px + ((size_t)py * c->w + ix0) * 4;
+        unsigned sx = sx0, rem = rem0;
+        for (int px = ix0; px < ix1; ++px, p += 4)
         {
-            const int sx = min(sw - 1, (int)(((int64_t)(px - x) * sw) / w));
-            const unsigned char *s = rgba + ((size_t)sy * (size_t)sw + (size_t)sx) * 4;
-            if (s[3] == 0)
+            const unsigned char *s = row + (size_t)sx * 4;
+            rem += extra;
+            sx += step + (rem >= (unsigned)w);
+            if (rem >= (unsigned)w)
+                rem -= (unsigned)w;
+            const unsigned a = s[3];
+            if (a == 0)
                 continue;
             const float fx = (float)px + 0.5f, fy = (float)py + 0.5f;
-            const float cov = ((radius <= 0.0f) || rrect_deep(&b, fx, fy, 1.0f)) ? 1.0f : clamp01(0.5f - rrect_sd(&b, fx, fy));
-            if (cov > 0.0f)
-                blend(p, UIC(s[0], s[1], s[2], s[3]), cov);
+            if (radius > 0.0f && !rrect_deep(&b, fx, fy, 1.0f))
+            {
+                blend(p, UIC(s[0], s[1], s[2], a), clamp01(0.5f - rrect_sd(&b, fx, fy)));
+                continue;
+            }
+            const unsigned r = gain == 1.0f ? s[0] : lit[s[0]];
+            const unsigned g = gain == 1.0f ? s[1] : lit[s[1]];
+            const unsigned blue = gain == 1.0f ? s[2] : lit[s[2]];
+            if (a == 255)
+            {
+                p[0] = r;
+                p[1] = g;
+                p[2] = blue;
+                p[3] = 255;
+            }
+            else
+                blend_a(p, UIC(r, g, blue, a), a, false);
         }
     }
 }
 
+void ui_image(struct UiCanvas *c, int x, int y, int w, int h, const unsigned char *rgba, int sw, int sh, float radius)
+{
+    image_blit(c, x, y, w, h, rgba, sw, sh, radius, 1.0f);
+}
+
 void ui_image_gain(struct UiCanvas *c, int x, int y, int w, int h, const unsigned char *rgba, int sw, int sh, float gain)
 {
-    if ((c->px == NULL) || (rgba == NULL) || (w <= 0) || (h <= 0) || (sw <= 0) || (sh <= 0))
-        return;
-    const int ix0 = max(c->clip_x0, x), iy0 = max(c->clip_y0, y);
-    const int ix1 = min(c->clip_x1, x + w), iy1 = min(c->clip_y1, y + h);
-    for (int py = iy0; py < iy1; py++)
-    {
-        const int sy = min(sh - 1, (int)(((int64_t)(py - y) * sh) / h));
-        unsigned char *p = c->px + ((size_t)py * (size_t)c->w + (size_t)ix0) * 4;
-        for (int px = ix0; px < ix1; px++, p += 4)
-        {
-            const int sx = min(sw - 1, (int)(((int64_t)(px - x) * sw) / w));
-            const unsigned char *s = rgba + ((size_t)sy * (size_t)sw + (size_t)sx) * 4;
-            if (s[3] == 0)
-                continue;
-            const int r = min(255, (int)((float)s[0] * gain + 0.5f)), g = min(255, (int)((float)s[1] * gain + 0.5f));
-            const int b = min(255, (int)((float)s[2] * gain + 0.5f));
-            blend(p, UIC(r, g, b, s[3]), 1.0f);
-        }
-    }
+    image_blit(c, x, y, w, h, rgba, sw, sh, 0.0f, gain);
 }
 
 void ui_fill_path(struct UiCanvas *c, const float *xy, const int *counts, int n, UiColour col)

@@ -830,6 +830,10 @@ TbBool parse_magic_spell_blocks(char *buf, long len, const char *config_textname
           }
           break;
       case 7: // SYMBOLSPRITES
+          /* main_game.c reads these again after loading the level's icon
+             table. The hidden bootstrap has no custom names to resolve. */
+          if (custom_sprites_deferred())
+              break;
           if (get_conf_parameter_single(buf,&pos,len,word_buf,sizeof(word_buf)) > 0)
           {
               spconf->bigsym_sprite_idx = get_icon_id(word_buf);

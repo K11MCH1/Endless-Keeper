@@ -18,6 +18,7 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "map_columns.h"
+#include <limits.h>
 #include "globals.h"
 
 #include "config_terrain.h"
@@ -272,17 +273,56 @@ static TbBool column_is_equivalent(struct Column * const src, struct Column *dst
     return 0 == memcmp(src->cubes, dst->cubes, sizeof(src->cubes));
 }
 
-long find_column(struct Column *srccol)
+static long find_column_before(struct Column *srccol, int end)
 {
-    int i;
-    for (i=1; i < COLUMNS_COUNT; i++) {
+    for (int i = 1; i < end; i++) {
         struct Column *col;
         col = get_column(i);
-        if (column_is_equivalent(srccol, col)) {
+        // A temporary column shared by a large world can fill its signed
+        // reference counter. Continue looking for another equivalent slot.
+        if (column_is_equivalent(srccol, col) &&
+            ((col->bitfields & CLF_ACTIVE) || col->use < SHRT_MAX)) {
           return i;
         }
     }
     return 0;
+}
+
+long find_column(struct Column *srccol)
+{
+    return find_column_before(srccol, COLUMNS_COUNT);
+}
+
+// During import all new columns are permanent. Exclude the identical unused
+// tail from searches, keeping its first member in case the empty column matches.
+TbBool import_slab_columns(struct Column *cols, long count, ColumnIndex *indices)
+{
+    int end = COLUMNS_COUNT;
+    const struct Column *last = &game.columns_data[COLUMNS_COUNT-1];
+    if (!last->use && !(last->bitfields & CLF_ACTIVE)) {
+        while (end > 2 && memcmp(&game.columns_data[end-2], last, sizeof(*last)) == 0)
+            --end;
+    }
+    for (long i = 1; i < count; ++i) {
+        if (!cols[i].use)
+            continue;
+        long index = find_column_before(&cols[i], end);
+        if (index == 0)
+            index = create_column(&cols[i]);
+        if (index <= 0)
+            return false;
+        struct Column *col = &game.columns_data[index];
+        col->bitfields |= CLF_ACTIVE;
+        // Rebuilding an inconsistent solid mask can create a match before
+        // an entry we already cached. Recheck those IDs in the final table.
+        if (column_is_equivalent(&cols[i], col))
+            indices[i] = index;
+        else
+            memset(indices, 0, (i+1) * sizeof(*indices));
+        if (index == end-1 && end < COLUMNS_COUNT)
+            ++end;
+    }
+    return true;
 }
 
 long create_column(struct Column *col)
@@ -381,6 +421,13 @@ void init_columns(void)
     {
         struct Column *col;
         col = get_column(i);
+        // CLM counts are unsigned. The save field is signed, and releasing
+        // even one of >32,767 references must never recycle a live column.
+        if (col->use < 0)
+        {
+            col->use = SHRT_MAX;
+            col->bitfields |= CLF_ACTIVE;
+        }
         if (col->use)
         {
             unsigned long mskbit;
@@ -450,6 +497,10 @@ void init_whole_blocks(void)
     i = find_column(&lcolmn);
     if (i == 0)
       i = create_column(&lcolmn);
+    if (i <= 0) {
+        game.unrevealed_column_idx = 0;
+        return;
+    }
     colmn = get_column(i);
     // Update its parameters
     colmn->bitfields |= CLF_ACTIVE;
@@ -459,19 +510,13 @@ void init_whole_blocks(void)
 void init_top_texture_to_cube_table(void)
 {
     memset(game.top_cube, 0, sizeof(game.top_cube));
-    int n;
-    for (n=1; n < TEXTURE_BLOCKS_COUNT; n++)
+    // Keep the first matching cube for each nonzero texture. Access the
+    // packed game data directly so the compiler knows its alignment.
+    for (int i = 1; i < CUBE_ITEMS_MAX; ++i)
     {
-        int i;
-        for (i=1; i < CUBE_ITEMS_MAX; i++)
-        {
-            struct CubeConfigStats * cubed;
-            cubed = get_cube_model_stats(i);
-            if (cubed->texture_id[4] == n) {
-                game.top_cube[n] = i;
-                break;
-            }
-        }
+        const unsigned int texture = game.conf.cube_conf.cube_cfgstats[i].texture_id[4];
+        if (texture > 0 && texture < TEXTURE_BLOCKS_COUNT && game.top_cube[texture] == 0)
+            game.top_cube[texture] = i;
     }
 }
 

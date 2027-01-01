@@ -38,9 +38,11 @@ FuncIdx get_function_idx(const char *func_name, const struct NamedCommand *Cfunc
 
     if (Lvl_script == NULL)
         return 0;
-    // Add it to the list and return the new negative index
+    // Only the name is stored. Drop the lookup on every return path.
     lua_getglobal(Lvl_script, func_name);
-    if (lua_isfunction(Lvl_script, -1)) {
+    const TbBool found = lua_isfunction(Lvl_script, -1);
+    lua_pop(Lvl_script, 1);
+    if (found) {
         for (size_t i = 1; i < LUA_FUNCS_MAX; i++) {
             if (strcasecmp(game.conf.lua.lua_funcs[i], func_name) == 0) {
                 return -i;
@@ -60,7 +62,7 @@ FuncIdx get_function_idx(const char *func_name, const struct NamedCommand *Cfunc
 }
 
 static char *get_function_name(FuncIdx func_idx) {
-    if (func_idx >= 0 || func_idx <= -LUA_FUNCS_MAX) {
+    if (Lvl_script == NULL || func_idx >= 0 || func_idx <= -LUA_FUNCS_MAX) {
         ERRORLOG("Invalid function index: %d", func_idx);
         return NULL;
     }
@@ -88,7 +90,7 @@ TbResult luafunc_magic_use_power(FuncIdx func_idx, PlayerNumber plyr_idx, PowerK
 
         if (lua_pcall(Lvl_script, 7, 1, 0) != LUA_OK) {
             const char *error_msg = lua_tostring(Lvl_script, -1);
-            ERRORLOG("Error calling Lua function '%s': %s", func_name, error_msg);
+            ERRORLOG("Error calling Lua function '%s': %s", func_name, error_msg ? error_msg : "Unknown error");
             lua_pop(Lvl_script, 1); // Remove error message from stack
             return Lb_FAIL; // Indicate an error
         }
@@ -123,7 +125,8 @@ short luafunc_crstate_func(FuncIdx func_idx,struct Thing *thing)
     if (lua_isfunction(Lvl_script, -1)) {
         lua_pushThing(Lvl_script, thing);
         short result = 0;
-        CheckLua(Lvl_script, lua_pcall(Lvl_script, 1, 1, 0),"crstate_func");
+        if (!CheckLua(Lvl_script, lua_pcall(Lvl_script, 1, 1, 0), "crstate_func"))
+            return result;
 
         // Retrieve the result returned by the Lua function
         if (lua_isnumber(Lvl_script, -1)) {
@@ -168,7 +171,8 @@ short luafunc_thing_update_func(FuncIdx func_idx,struct Thing *thing)
     if (lua_isfunction(Lvl_script, -1)) {
         lua_pushThing(Lvl_script, thing);
         short result = 0;
-        CheckLua(Lvl_script, lua_pcall(Lvl_script, 1, 1, 0),"thing_update_func");
+        if (!CheckLua(Lvl_script, lua_pcall(Lvl_script, 1, 1, 0), "thing_update_func"))
+            return result;
 
         // Retrieve the result returned by the Lua function
         if (lua_isnumber(Lvl_script, -1)) {
@@ -200,7 +204,8 @@ short luafunc_trap_activation_func(FuncIdx func_idx,struct Thing *trap, struct T
         lua_pushThing(Lvl_script, trap);
         lua_pushThing(Lvl_script, creature);
         short result = true;
-        CheckLua(Lvl_script, lua_pcall(Lvl_script, 2, 1, 0),"trap_activation_func");
+        if (!CheckLua(Lvl_script, lua_pcall(Lvl_script, 2, 1, 0), "trap_activation_func"))
+            return result;
 
         /* Retrieve the result returned by the Lua function */
         if (lua_isboolean(Lvl_script, -1)) {
@@ -235,7 +240,8 @@ short luafunc_shot_hit_thing_func(FuncIdx func_idx, struct Thing *shot, struct T
         lua_pushinteger(Lvl_script, next_stl_x);
         lua_pushinteger(Lvl_script, next_stl_y);
         short result = 1;
-        CheckLua(Lvl_script, lua_pcall(Lvl_script, 5, 1, 0),"hit_thing_func");
+        if (!CheckLua(Lvl_script, lua_pcall(Lvl_script, 5, 1, 0), "hit_thing_func"))
+            return result;
 
         /* Retrieve the result returned by the Lua function */
         if (lua_isnumber(Lvl_script, -1)) {

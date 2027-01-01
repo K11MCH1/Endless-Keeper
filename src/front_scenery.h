@@ -44,7 +44,8 @@ TbBool front_scenery_holding(void);
 /** The live background's work since the last call (the menu lag line, lag_watch.c): pictures taken in, the time that
  *  took (all, most) and front_scenery_draw's whole time. NULL: only starts counting again. */
 struct FrontSceneryStats {
-    long pictures;
+    long pictures, repeated, skipped;
+    int64_t gap_max;
     int64_t take_ns, take_max, draw_ns;
 };
 void front_scenery_stats(struct FrontSceneryStats *out);

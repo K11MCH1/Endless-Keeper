@@ -778,12 +778,13 @@ SoundSmplTblID sound_manager_load_named_sound(const char* name, const char* path
 {
     using namespace KeeperFX;
     SoundManager& sm = SoundManager::getInstance();
-    if (!sm.isInitialized()) {
+    if (!SoundDisabled && !sm.isInitialized()) {
         if (!sm.initialize()) {
             WARNLOG("Failed to initialize SoundManager for named sound '%s'", name);
         }
     }
 
+    // Keep registering bank IDs on silent hosts, even when audio setup is skipped.
     if (count <= 1) {
         SoundSmplTblID id = load_named_sound_fs_or_zip(sm, name, path_in);
         if (id <= 0) {
@@ -851,7 +852,7 @@ int load_creature_custom_sound(long crtr_model, const char* sound_type, const ch
     
     // Ensure SoundManager is initialized
     SoundManager& sm = SoundManager::getInstance();
-    if (!sm.isInitialized()) {
+    if (!SoundDisabled && !sm.isInitialized()) {
         if (!sm.initialize()) {
             WARNLOG("Failed to initialize SoundManager");
             // Continue anyway - sound system might be disabled
@@ -891,7 +892,7 @@ int load_creature_custom_sounds(long crtr_model, const char* sound_type, const c
     
     // Ensure SoundManager is initialized
     SoundManager& sm = SoundManager::getInstance();
-    if (!sm.isInitialized()) {
+    if (!SoundDisabled && !sm.isInitialized()) {
         if (!sm.initialize()) {
             WARNLOG("Failed to initialize SoundManager");
         }

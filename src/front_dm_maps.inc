@@ -5,7 +5,8 @@
 enum { DmPulseMs = 280, DmPulseMask = 31, DmCardActive = 32, DmStarHot = 64, DmStarSaved = 128 };
 static struct DmThumbnail {
     uint32_t checksum;
-    int side;
+    int side, target;
+    TbBool reveal;
     uint8_t pixels[DmMaxSide*DmMaxSide];
 } dm_thumbnails[DmVisibleMaps];
 
@@ -35,7 +36,7 @@ static void dm_make_thumbnail(struct DmThumbnail *thumb, const struct DmBoard *b
     struct DmArena arena = {.side = board->side, .left = -DmHome, .top = -DmHome};
     for (int i = 0; i < board->count; ++i)
         arena.seats[i] = (struct DmSpot){board->x[i],board->y[i]};
-    wg_dm_preview(board,&arena,board->count,thumb->pixels);
+    wg_dm_preview(board,&arena,board->count,thumb->reveal,thumb->pixels);
     for (int i = 0; i < board->count; ++i) {
         const int colour = meta->start_colour[i] ? meta->start_colour[i]-1 : i;
         const int x = board->x[i]*WG_CHUNK+DmHome, y = board->y[i]*WG_CHUNK+DmHome;
@@ -57,14 +58,13 @@ static int dm_ink_priority(uint8_t ink)
     return ink == WgS_Earth || ink == WgS_Rock ? 1 : 2;
 }
 
-static void dm_draw_thumbnail(struct UiCanvas *c, float x, float y, float side, const struct DmThumbnail *thumb)
+/* Retain the downsampled image across hover and selection repaints.
+ * Rebuild from the board if the layout or reveal setting changes. */
+static void dm_reduce_thumbnail(struct DmThumbnail *thumb)
 {
     const int n = thumb->side;
-    const int size = max(1,(int)side);
-    if (size >= n) {
-        dm_paint_pixels(c,x,y,side,n,thumb->pixels,dm_map_inks);
-        return;
-    }
+    const int size = thumb->target;
+    if (size >= n) return;
     // Subpixel veins and starts must survive even the smallest view.
     uint8_t reduced[DmMaxSide*DmMaxSide];
     for (int row = 0; row < size; ++row)
@@ -77,7 +77,15 @@ static void dm_draw_thumbnail(struct UiCanvas *c, float x, float y, float side, 
                 }
             reduced[row*size+col] = ink;
         }
-    dm_paint_pixels(c,x,y,side,size,reduced,dm_map_inks);
+    memcpy(thumb->pixels,reduced,size*size);
+    thumb->side = size;
+}
+
+static float dm_thumbnail_side(const struct FmEl *e)
+{
+    const float w = e->r.x1-e->r.x0, h = e->r.y1-e->r.y0, u = e->px;
+    if (dm.picker.view > DmvSmall) return h-10*u;
+    return min(w-10*u,h-min(h*.23f,24*u)-min(h*.20f,21*u));
 }
 
 static int dm_map_compare(const void *lhs, const void *rhs)
@@ -271,11 +279,16 @@ static void dm_picker_layout(struct FmPage *p, struct FmBox box)
         q->cache[i] = (q->first*cols+i)%DmVisibleMaps;
         struct DmThumbnail *thumb = &dm_thumbnails[q->cache[i]];
         const uint32_t key = SDL_crc32(m->checksum,m->meta.start_colour,sizeof(m->meta.start_colour));
-        if (!thumb->side || thumb->checksum != key) {
+        const TbBool reveal = dm_resources_shown(&dm_room.rules);
+        const int target = max(1,(int)dm_thumbnail_side(card));
+        if (!thumb->side || thumb->checksum != key || thumb->reveal != reveal || thumb->target != target) {
             struct DmBoard b;
             thumb->side = 0;
             if (dm_read_board(index,&b)) {
+                thumb->reveal = reveal;
+                thumb->target = target;
                 dm_make_thumbnail(thumb,&b,&m->meta);
+                dm_reduce_thumbnail(thumb);
                 thumb->checksum = key;
             }
         }
@@ -372,11 +385,11 @@ static void dm_paint_card(struct UiCanvas *c, const struct FmEl *e, float x, flo
     }
     const float s = dm_star_size(e);
     const float title = min(h*.23f,24*u), foot = min(h*.20f,21*u);
-    const float side = grid ? min(w-2*pad,h-title-foot) : h-2*pad;
+    const float side = dm_thumbnail_side(e);
     const float left = grid ? x+(w-side)/2 : x+pad;
     const float top = grid ? y+title+(h-title-foot-side)*.5f : y+pad;
     dm_rect(c,left-u,top-u,left+side+u,top+side+u,hot ? 7 : 6);
-    dm_draw_thumbnail(c,left,top,side,thumb);
+    dm_paint_pixels(c,left,top,side,thumb->side,thumb->pixels,dm_map_inks);
     if (grid) {
         dm_cell_text(c,x+pad,y,w-pad-s,title,min(13*u,title*.64f),0,ink,e->text);
         dm_cell_text(c,x+pad,y+h-foot,w-2*pad,foot,min(11*u,foot*.67f),1,e->align ? DmDisabled : 7,e->text2);

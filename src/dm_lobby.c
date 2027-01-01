@@ -1653,7 +1653,8 @@ TbBool dm_loading_turn(void)
             send_backup();
             all = link_dm.checkpoint_at != 0;
         }
-        if (all && !link_dm.release) link_dm.release = SDL_GetTicks()+450;
+        /* Only remote peers need a grace period to receive the checkpoint. */
+        if (all && !link_dm.release) link_dm.release = SDL_GetTicks() + (dm_room.humans == 1 ? 0 : 450);
         if (all && SDL_GetTicks() >= link_dm.release && !link_dm.go) {
             link_dm.go = true;
             broadcast(Play,NULL,0);

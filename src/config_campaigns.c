@@ -19,6 +19,7 @@
 #include "kfx_memory.h"
 #include "pre_inc.h"
 #include "config_campaigns.h"
+#include <errno.h>
 
 #include "globals.h"
 
@@ -37,6 +38,7 @@
 #include "map_data.h"
 #include "highscores.h"
 #include "custom_sprites.h"
+#include "world_attract.h"
 
 #include "game_merge.h"
 #include "post_inc.h"
@@ -158,36 +160,38 @@ struct CampaignsList mp_mappacks_list;
 
 static TbBool check_lif_files_in_mappack(struct GameCampaign *campgn,unsigned long * out_count);
 /******************************************************************************/
-/*
- * Frees campaign sub-entries memory without NULLing invalid pointers.
- * Call clear_campaign() to reset values after they're freed.
- */
+// Used for both campaign changes and replacement of a level list in place.
+static void free_level_info_entries(struct GameCampaign *campgn)
+{
+    for (unsigned long i = 0; i < campgn->lvinfos_count; ++i)
+        KfxFree(campgn->lvinfos[i].level_description_geo);
+    KfxFree(campgn->lvinfos);
+    campgn->lvinfos = NULL;
+    campgn->lvinfos_count = 0;
+}
+
 TbBool free_campaign(struct GameCampaign *campgn)
 {
-  campgn->fgroup = FGrp_None;
-  KfxFree(campgn->lvinfos);
-  KfxFree(campgn->hiscore_table);  
-  KfxFree(campgn->level_description_geo);
-  
-  for (int i=0; i<campgn->strings_data_count; i++)
-  {
-    KfxFree(campgn->strings_data_list[i]);
-  }
-  campgn->strings_data_count = 0;
-  KfxFree(campgn->credits_data);
-  return true;
+    campgn->fgroup = FGrp_None;
+    free_level_info_entries(campgn);
+    KfxFree(campgn->hiscore_table);
+    campgn->hiscore_table = NULL;
+    KfxFree(campgn->level_description_geo);
+    campgn->level_description_geo = NULL;
+    for (int i = 0; i < campgn->strings_data_count; i++)
+    {
+        KfxFree(campgn->strings_data_list[i]);
+        campgn->strings_data_list[i] = NULL;
+    }
+    campgn->strings_data_count = 0;
+    KfxFree(campgn->credits_data);
+    campgn->credits_data = NULL;
+    return true;
 }
 
 void clear_level_info(struct LevelInformation *lvinfo)
 {
   memset(lvinfo,0,sizeof(struct LevelInformation));
-  lvinfo->lvnum = 0;
-  memset(lvinfo->name, 0, LINEMSG_SIZE);
-  memset(lvinfo->speech_before, 0, DISKPATH_SIZE);
-  memset(lvinfo->speech_after, 0, DISKPATH_SIZE);
-  memset(lvinfo->land_view, 0, DISKPATH_SIZE);
-  memset(lvinfo->land_window, 0, DISKPATH_SIZE);
-  lvinfo->name_stridx = 0;
   lvinfo->players = 1;
   lvinfo->ensign_x = (LANDVIEW_MAP_WIDTH>>1);
   lvinfo->ensign_y = (LANDVIEW_MAP_HEIGHT>>1);
@@ -198,8 +202,6 @@ void clear_level_info(struct LevelInformation *lvinfo)
   lvinfo->location = LvLc_VarLevels;
   lvinfo->mapsize_x = DEFAULT_MAP_SIZE;
   lvinfo->mapsize_y = DEFAULT_MAP_SIZE;  
-  KfxFree(lvinfo->level_description_geo);
-  lvinfo->level_description_geo = NULL;
 }
 
 /**
@@ -207,66 +209,16 @@ void clear_level_info(struct LevelInformation *lvinfo)
  */
 TbBool clear_campaign(struct GameCampaign *campgn)
 {
-  int i;
-  SYNCDBG(10,"Starting");
-  memset(campgn->name,0,LINEMSG_SIZE);
-  memset(campgn->fname,0,DISKPATH_SIZE);
-  memset(campgn->levels_location,0,DISKPATH_SIZE);
-  memset(campgn->speech_location,0,DISKPATH_SIZE);
-  memset(campgn->land_location,0,DISKPATH_SIZE);
-  memset(campgn->creatures_location,0,DISKPATH_SIZE);
-  memset(campgn->configs_location,0,DISKPATH_SIZE);
-  memset(campgn->media_location,0,DISKPATH_SIZE);
-  for (i=0; i<CAMPAIGN_LEVELS_COUNT; i++)
-  {
-    campgn->single_levels[i] = 0;
-    campgn->bonus_levels[i] = 0;
-  }
-  for (i=0; i<EXTRA_LEVELS_COUNT; i++)
-  {
-    campgn->extra_levels[i] = 0;
-  }
-  for (i=0; i<MULTI_LEVELS_COUNT; i++)
-  {
-    campgn->multi_levels[i] = 0;
-  }
-  for (i=0; i<FREE_LEVELS_COUNT; i++)
-  {
-    campgn->freeplay_levels[i] = 0;
-  }
-  campgn->single_levels_count = 0;
-  campgn->multi_levels_count = 0;
-  campgn->bonus_levels_count = 0;
-  campgn->extra_levels_count = 0;
-  campgn->freeplay_levels_count = 0;
-  campgn->bonus_levels_index = 0;
-  campgn->extra_levels_index = 0;
-  campgn->lvinfos_count = 0;
-  campgn->lvinfos = NULL;
-  campgn->ambient_good = 0;
-  campgn->ambient_bad = 0;
-  memset(campgn->land_view_start,0,DISKPATH_SIZE);
-  memset(campgn->land_window_start,0,DISKPATH_SIZE);
-  memset(campgn->land_view_end,0,DISKPATH_SIZE);
-  memset(campgn->land_window_end,0,DISKPATH_SIZE);
-  campgn->land_markers = LndMk_ENSIGNS;
-  memset(campgn->movie_intro_fname,0,DISKPATH_SIZE);
-  memset(campgn->movie_outro_fname,0,DISKPATH_SIZE);
-  memset(campgn->strings_fname,0,DISKPATH_SIZE);
-  memset(campgn->strings_data_list, 0, sizeof(campgn->strings_data_list));
-  campgn->strings_data_count = 0;
-  reset_strings(campgn->strings, STRINGS_MAX);
-  memset(campgn->hiscore_fname,0,DISKPATH_SIZE);
-  campgn->hiscore_table = NULL;
-  campgn->hiscore_count = 0;
-  campgn->level_description_geo = NULL;
-  memset(campgn->credits_fname,0,DISKPATH_SIZE);
-  campgn->credits_data = NULL;
-  reset_credits(campgn->credits);
-  campgn->human_player = -1;
-  campgn->assignCpuKeepers = 0;
-  memset(campgn->soundtrack_fname,0,DISKPATH_SIZE);
-  return true;
+    SYNCDBG(10,"Starting");
+    // Include fields omitted by the next file, even when reusing a list slot.
+    memset(campgn, 0, sizeof(*campgn));
+    campgn->fgroup = FGrp_None;
+    campgn->land_markers = LndMk_ENSIGNS;
+    reset_strings(campgn->strings, STRINGS_MAX);
+    reset_credits(campgn->credits);
+    campgn->human_player = -1;
+    campgn->progress_percent = -1;
+    return true;
 }
 
 long add_single_level_to_campaign(struct GameCampaign *campgn,LevelNumber lvnum)
@@ -352,10 +304,6 @@ struct LevelInformation *get_campaign_level_info(struct GameCampaign *campgn, Le
 {
   if (lvnum <= 0)
       return NULL;
-  if (campgn->lvinfos == NULL)
-  {
-    init_level_info_entries(campgn,0);
-  }
   for (unsigned long i = 0; i < campgn->lvinfos_count; i++)
   {
       if (campgn->lvinfos[i].lvnum == lvnum)
@@ -371,13 +319,12 @@ struct LevelInformation *new_level_info_entry(struct GameCampaign *campgn, Level
   unsigned long i;
   if (lvnum <= 0)
     return NULL;
-  if (campgn->lvinfos == NULL)
-    return NULL;
-  // Find empty allocated slot
+  // Find an empty allocated slot, growing on the first insertion.
   for (i=0; i < campgn->lvinfos_count; i++)
   {
       if (campgn->lvinfos[i].lvnum <= 0)
       {
+          KfxFree(campgn->lvinfos[i].level_description_geo);
           clear_level_info(&campgn->lvinfos[i]);
           campgn->lvinfos[i].lvnum = lvnum;
           return &campgn->lvinfos[i];
@@ -392,8 +339,9 @@ struct LevelInformation *new_level_info_entry(struct GameCampaign *campgn, Level
 
 TbBool init_level_info_entries(struct GameCampaign *campgn, long num_entries)
 {
-    if (campgn->lvinfos != NULL)
-      KfxFree(campgn->lvinfos);
+    free_level_info_entries(campgn);
+    if (num_entries <= 0)
+        return num_entries == 0;
     campgn->lvinfos = (struct LevelInformation *)KfxCalloc(num_entries, sizeof(struct LevelInformation));
     if (campgn->lvinfos == NULL)
     {
@@ -413,20 +361,42 @@ TbBool grow_level_info_entries(struct GameCampaign *campgn, long add_entries)
 {
     long i = campgn->lvinfos_count;
     long num_entries = campgn->lvinfos_count + add_entries;
-    campgn->lvinfos = (struct LevelInformation*)KfxRealloc(campgn->lvinfos, num_entries * sizeof(struct LevelInformation));
-    if (campgn->lvinfos == NULL)
+    struct LevelInformation *items = KfxRealloc(campgn->lvinfos, num_entries * sizeof(*items));
+    if (items == NULL)
     {
         WARNMSG("Can't enlarge memory for LevelInformation list.");
-        campgn->lvinfos_count = 0;
         return false;
-  }
-  campgn->lvinfos_count = num_entries;
-  while (i < num_entries)
-  {
-    clear_level_info(&campgn->lvinfos[i]);
-    i++;
-  }
-  return true;
+    }
+    campgn->lvinfos = items;
+    campgn->lvinfos_count = num_entries;
+    for (; i < num_entries; ++i)
+        clear_level_info(&campgn->lvinfos[i]);
+    return true;
+}
+
+// Both the common and per-level DESCRIPTION_GEO directives replace a whole
+// rectangle. Keep the last valid one when a later line is incomplete.
+static TbBool read_description_geo(const char *buf, int32_t *pos, long len, struct LevelDescriptionGeo **dest)
+{
+    int32_t values[4];
+    for (int i = 0; i < 4; ++i)
+    {
+        char word[32];
+        if (get_conf_parameter_single(buf, pos, len, word, sizeof(word)) <= 0)
+            return false;
+        char *end;
+        errno = 0;
+        const long value = strtol(word, &end, 10);
+        if (errno == ERANGE || end == word || *end || value < (i < 2 ? 0 : 1) || value > INT32_MAX)
+            return false;
+        values[i] = (int32_t)value;
+    }
+    if (!*dest)
+        *dest = KfxAlloc(sizeof(**dest));
+    if (!*dest)
+        return false;
+    **dest = (struct LevelDescriptionGeo){values[0], values[1], values[2], values[3]};
+    return true;
 }
 
 short parse_campaign_common_blocks(struct GameCampaign *campgn,char *buf,long len, const char* config_textname)
@@ -726,43 +696,7 @@ short parse_campaign_common_blocks(struct GameCampaign *campgn,char *buf,long le
           }
           break;
       case 24: // DESCRIPTION_GEO
-          campgn->level_description_geo = malloc(sizeof(struct LevelDescriptionGeo));
-          if (get_conf_parameter_single(buf,&pos,len,word_buf,sizeof(word_buf)) > 0)
-          {
-            k = atoi(word_buf);
-            if (k > 0)
-            {
-              campgn->level_description_geo->pos_x = k;
-            }
-          }
-          if (get_conf_parameter_single(buf,&pos,len,word_buf,sizeof(word_buf)) > 0)
-          {
-            k = atoi(word_buf);
-            if (k > 0)
-            {
-              campgn->level_description_geo->pos_y = k;
-              n++;
-            }
-          }
-          if (get_conf_parameter_single(buf,&pos,len,word_buf,sizeof(word_buf)) > 0)
-          {
-            k = atoi(word_buf);
-            if (k > 0)
-            {
-              campgn->level_description_geo->width = k;
-              n++;
-            }
-          }
-          if (get_conf_parameter_single(buf,&pos,len,word_buf,sizeof(word_buf)) > 0)
-          {
-            k = atoi(word_buf);
-            if (k > 0)
-            {
-              campgn->level_description_geo->height = k;
-              n++;
-            }
-          }
-          if (n > 4)
+          if (!read_description_geo(buf, &pos, len, &campgn->level_description_geo))
           {
               CONFWRNLOG("Couldn't recognize \"%s\" coordinates in [%s] block of '%s' file.",
                 COMMAND_TEXT(cmd_num), block_name, config_textname);
@@ -1107,43 +1041,7 @@ short parse_campaign_map_block(long lvnum, unsigned long lvoptions, char *buf, l
             get_conf_parameter_whole(buf,&pos,len,lvinfo->intro_desc_id,LINEMSG_SIZE);
             break;
         case 16: // DESCRIPTION_GEO
-            lvinfo->level_description_geo = malloc(sizeof(struct LevelDescriptionGeo));
-            if (get_conf_parameter_single(buf,&pos,len,word_buf,sizeof(word_buf)) > 0)
-            {
-                k = atoi(word_buf);
-                if (k > 0)
-                {
-                lvinfo->level_description_geo->pos_x = k;
-                }
-            }
-            if (get_conf_parameter_single(buf,&pos,len,word_buf,sizeof(word_buf)) > 0)
-            {
-                k = atoi(word_buf);
-                if (k > 0)
-                {
-                lvinfo->level_description_geo->pos_y = k;
-                n++;
-                }
-            }
-            if (get_conf_parameter_single(buf,&pos,len,word_buf,sizeof(word_buf)) > 0)
-            {
-                k = atoi(word_buf);
-                if (k > 0)
-                {
-                lvinfo->level_description_geo->width = k;
-                n++;
-                }
-            }
-            if (get_conf_parameter_single(buf,&pos,len,word_buf,sizeof(word_buf)) > 0)
-            {
-                k = atoi(word_buf);
-                if (k > 0)
-                {
-                lvinfo->level_description_geo->height = k;
-                n++;
-                }
-            }
-            if (n > 4)
+            if (!read_description_geo(buf, &pos, len, &lvinfo->level_description_geo))
             {
                 CONFWRNLOG("Couldn't read \"%s\" parameter in [%s] block of '%s' file.",
                     COMMAND_TEXT(cmd_num),block_buf,config_textname);
@@ -1176,7 +1074,6 @@ short parse_campaign_map_blocks(struct GameCampaign *campgn, char *buf, long len
     }
     // Initialize the lvinfos array
     if (!init_level_info_entries(campgn,i))
-    if (campgn->lvinfos == NULL)
     {
         WARNMSG("Can't allocate memory for LevelInformation list in '%s' file.",config_textname);
         return 0;
@@ -1232,8 +1129,7 @@ TbBool load_campaign(const char *cmpgn_fname,struct GameCampaign *campgn,unsigne
     if (buf == NULL)
       return false;
     // Loading file data
-    len = LbFileLoadAt(fname, buf);
-    TbBool result = (len > 0);
+    TbBool result = LbFileLoadExact(fname, buf, len);
     if (result)
     {
         result = parse_campaign_common_blocks(campgn, buf, len, fname);
@@ -1242,9 +1138,13 @@ TbBool load_campaign(const char *cmpgn_fname,struct GameCampaign *campgn,unsigne
     }
     if ((result) && ((flags & CnfLd_ListOnly) == 0)) // This block doesn't have anything we'd like to parse in list mode
     {            
-        // Loading campaign sprites, we know config location after parse_campaign_common_blocks, need to be loaded before parse_campaign_map_blocks
-        char *dname = prepare_file_path(FGrp_CmpgConfig, NULL);
-        init_custom_campaign_sprites(dname, "Main CmpgConfig dir");  
+        /* Only campaign maps parse ensign references below. A background
+           running a map pack never opens the campaign map or the menu. */
+        if (fgroup == FGrp_Campgn || !world_attract_active())
+        {
+            char *dname = prepare_file_path(FGrp_CmpgConfig, NULL);
+            init_custom_campaign_sprites(dname, "Main CmpgConfig dir");
+        }
         // make sure that translation.toml is loaded
         load_config(&keeper_translation_file_data, CnfLd_Standard);
         result = parse_campaign_strings_blocks(campgn, buf, len, fname);
@@ -1265,7 +1165,7 @@ TbBool load_campaign(const char *cmpgn_fname,struct GameCampaign *campgn,unsigne
     }
     //Freeing and exiting
     KfxFree(buf);
-    if ((flags & CnfLd_ListOnly) == 0)
+    if (result && (flags & CnfLd_ListOnly) == 0)
     {
         setup_campaign_strings_data(campgn);
         if (fgroup == FGrp_Campgn) {
@@ -1310,18 +1210,23 @@ TbBool change_campaign(uint8_t pack, const char *cmpgn_fname)
     if (prefix_pack != CampgnT_Default)
         pack = prefix_pack;
     short fgroup = FGrp_None;
-    if (((pack == CampgnT_Campaign) || (pack == CampgnT_Default)) && is_campaign_in_list(cmpgn_file, &campaigns_list))
+    // An empty name explicitly requests the default on the main menu.
+    const TbBool use_default = (cmpgn_file[0] == 0);
+    if (use_default)
+        fgroup = FGrp_Campgn;
+    else if (((pack == CampgnT_Campaign) || (pack == CampgnT_Default)) && is_campaign_in_list(cmpgn_file, &campaigns_list))
         fgroup = FGrp_Campgn;
     else if (((pack == CampgnT_Mappack) || (pack == CampgnT_Default)) && is_campaign_in_list(cmpgn_file, &mappacks_list))
         fgroup = FGrp_VarLevels;
     else if (((pack == CampgnT_MultiplayerMappack) || (pack == CampgnT_Default)) && is_campaign_in_list(cmpgn_file, &mp_mappacks_list))
         fgroup = FGrp_MpLevels;
-    if ((fgroup != FGrp_None) && (campaign.fgroup == fgroup) && (strcasecmp(campaign.fname,cmpgn_file) == 0)) {
+    if (!use_default && (fgroup != FGrp_None) && (campaign.fgroup == fgroup) && (strcasecmp(campaign.fname,cmpgn_file) == 0)) {
         return true;
     }
     free_campaign(&campaign);
-    TbBool result = (fgroup != FGrp_None) && load_campaign(cmpgn_file,&campaign,CnfLd_Standard, fgroup);
-    if (!result) {
+    TbBool result = (fgroup != FGrp_None) && load_campaign(use_default ? keeper_campaign_file : cmpgn_file, &campaign, CnfLd_Standard, fgroup);
+    if (!result && !use_default) {
+        free_campaign(&campaign);
         WARNMSG("Loading campaign file \"%s\" failed falling back to default campaign.", cmpgn_file);
         fgroup = FGrp_Campgn;
         result = load_campaign(keeper_campaign_file,&campaign,CnfLd_Standard, fgroup);
@@ -1370,8 +1275,11 @@ TbBool is_campaign_loaded(void)
  */
 TbBool init_campaigns_list_entries(struct CampaignsList *clist, long num_entries)
 {
-    if (clist->items != NULL)
-        KfxFree(clist->items);
+    // Menu re-entry rebuilds all three catalogues. Each accepted map pack
+    // owns the level records populated while scanning its LIF and LOF files.
+    for (unsigned long i = 0; i < clist->items_num; ++i)
+        free_campaign(&clist->items[i]);
+    KfxFree(clist->items);
     clist->items = (struct GameCampaign *)KfxCalloc(num_entries, sizeof(struct GameCampaign));
     if (clist->items == NULL)
     {
@@ -1394,13 +1302,13 @@ TbBool grow_campaigns_list_entries(struct CampaignsList *clist, long add_entries
 {
     long i = clist->items_count;
     long num_entries = clist->items_count + add_entries;
-    clist->items = (struct GameCampaign *)KfxRealloc(clist->items, num_entries*sizeof(struct GameCampaign));
-    if (clist->items == NULL)
+    struct GameCampaign *items = KfxRealloc(clist->items, num_entries * sizeof(*items));
+    if (items == NULL)
     {
         WARNMSG("Can't enlarge memory for GameCampaigns list.");
-        clist->items_count = 0;
         return false;
     }
+    clist->items = items;
     clist->items_count = num_entries;
     while (i < num_entries)
     {
@@ -1443,6 +1351,8 @@ TbBool load_campaign_to_list(const char *cmpgn_fname,struct CampaignsList *clist
             break;
         }
     }
+    // The next candidate reuses this slot, even after a partial parse.
+    free_campaign(campgn);
     return false;
 }
 
@@ -1550,7 +1460,8 @@ void sort_campaigns(struct CampaignsList *clist,const char* sort_fname)
  */
 TbBool load_campaigns_list(struct CampaignsList *clist, short fgroup, const char* list_name, const char* order_fname)
 {
-    init_campaigns_list_entries(clist, CAMPAIGNS_LIST_GROW_DELTA);
+    if (!init_campaigns_list_entries(clist, CAMPAIGNS_LIST_GROW_DELTA))
+        return false;
     char* fname = prepare_file_path(fgroup, "*.cfg"); // add campaigns
     struct TbFileEntry fe;
     struct TbFileFind * ff = LbFileFindFirst(fname, &fe);

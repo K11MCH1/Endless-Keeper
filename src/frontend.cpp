@@ -2947,7 +2947,7 @@ void frontend_shutdown_state(FrontendMenuState pstate)
     case FeSt_INITIAL:
         init_gui();
         fname = prepare_file_path(FGrp_LoData,"front.pal");
-        if (LbFileLoadAt(fname, frontend_palette) != PALETTE_SIZE)
+        if (!LbFileLoadExact(fname, frontend_palette, PALETTE_SIZE))
             ERRORLOG("Unable to load FRONTEND PALETTE");
         LbMoveGameCursorToHostCursor(); // set the initial cursor position for the main menu
         update_mouse();

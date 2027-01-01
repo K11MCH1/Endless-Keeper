@@ -120,6 +120,7 @@ bool GLTileAtlas::Init()
         return false;
     }
 
+    tile_depth::ForgetCache();
     InitDepth();
     m_built_mask = 0;
     m_initialized = true;
@@ -184,6 +185,8 @@ void GLTileAtlas::Sync()
                 ERRORLOG("Tile atlas: even %d layers were refused; the world draws without tiles", m_capacity);
             return;
         }
+        // Only the GPU arrays changed. Static tile pixels remain at the
+        // same addresses until a new level triggers Rebuild().
         InitDepth();   // (relief stays off if its texture was refused)
     }
     const int count = TileAtlas_SetCount();
@@ -235,7 +238,6 @@ void GLTileAtlas::InitDepth()
         return;
     }
     m_depth_on = (dt != nullptr);
-    tile_depth::ForgetCache();
     if (m_depth_on)
         collect_owner_sets();
 }
@@ -259,7 +261,12 @@ void GLTileAtlas::collect_owner_sets()
                     set.push_back(tex);
             }
             if (set.size() >= 2)
-                m_owner_sets.push_back(set);
+            {
+                // Several faces may share all of their textures.
+                std::sort(set.begin(), set.end());
+                if (std::find(m_owner_sets.begin(), m_owner_sets.end(), set) == m_owner_sets.end())
+                    m_owner_sets.push_back(set);
+            }
         }
 }
 
@@ -273,41 +280,17 @@ void GLTileAtlas::flatten_owner_marks(int variation)
             const uint8_t* a = block_ptrs[variation * total_tiles + t];
             if (a == nullptr)
                 continue;
-            // the texels where this colour's texture differs from another colour's: the mark. A pair that differs
-            // nearly everywhere is two different textures (e.g. purple's earth sides), not a mark: left alone.
-            uint8_t mark[32][32] = {};
+            static_assert(k_tile_dim == 32);
+            tile_depth::OwnerMarks marks;
             for (const int u : set)
             {
                 const uint8_t* b = (u != t) ? block_ptrs[variation * total_tiles + u] : nullptr;
-                if (b == nullptr)
-                    continue;
-                int differ = 0;
-                for (int y = 0; y < 32; y++)
-                    for (int x = 0; x < 32; x++)
-                        differ += (a[y * src_stride + x] != b[y * src_stride + x]);
-                if (differ > 1024 * 8 / 10)
-                    continue;
-                for (int y = 0; y < 32; y++)
-                    for (int x = 0; x < 32; x++)
-                        if (a[y * src_stride + x] != b[y * src_stride + x])
-                            mark[y][x] = 1;
+                if (b != nullptr)
+                    marks.Compare(a, b, src_stride);
             }
-            // and one texel round it, so its rim keeps its colour too
             uint8_t* dst = m_depth_scratch + (size_t)((t / k_atlas_cols) * k_tile_dim) * k_atlas_w
                                            + (size_t)((t % k_atlas_cols) * k_tile_dim);
-            for (int y = 0; y < 32; y++)
-                for (int x = 0; x < 32; x++)
-                {
-                    bool near = false;
-                    for (int dy = -1; (dy <= 1) && !near; dy++)
-                        for (int dx = -1; (dx <= 1) && !near; dx++)
-                        {
-                            const int yy = y + dy, xx = x + dx;
-                            near = (yy >= 0) && (yy < 32) && (xx >= 0) && (xx < 32) && mark[yy][xx];
-                        }
-                    if (near)
-                        dst[(size_t)y * k_atlas_w + x] = 128;
-                }
+            marks.Flatten(dst, k_atlas_w);
         }
 }
 
@@ -352,7 +335,8 @@ void GLTileAtlas::Free()
 void GLTileAtlas::Rebuild()
 {
     if (!m_initialized || block_ptrs[0] == nullptr) return;
-    InitDepth(); /* (forgets the depth cache; relief may have been turned on since) */
+    tile_depth::ForgetCache();  // A new level can reuse the same pixel buffers.
+    InitDepth(); /* relief may have been turned on since */
     m_built_mask = 0;
     m_peak = 0;
     Sync();

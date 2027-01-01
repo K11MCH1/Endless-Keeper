@@ -350,7 +350,7 @@ TbBool texture_set_ensure(int set)
     int in_memory = 1;
     for (int f = 1; f < TEXTURE_VARIATIONS_COUNT; f++)
         in_memory += (block_set_loaded[f] != 0);
-    SYNCLOG("Textures: tile set %d (tmap%03d) loaded when first drawn%s; %d of %d sets in use this level",
+    SYNCLOG("Textures: tile set %d (tmap%03d) loaded for drawing%s; %d of %d sets in use this level",
             set, source, found ? (pool ? " (Bloody Pool)" : "") : " (its file is missing)", in_memory, TEXTURE_VARIATIONS_COUNT);
     return true;
 }

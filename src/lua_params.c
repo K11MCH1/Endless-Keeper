@@ -576,7 +576,7 @@ void lua_pushThing(lua_State *L, struct Thing* thing) {
         return;
     }
 
-    lua_createtable(L, 0, 2);
+    lua_createtable(L, 0, 3);
 
     lua_pushinteger(L, thing->index);
     lua_setfield(L, -2, "ThingIndex");
@@ -649,7 +649,7 @@ void lua_pushSlab(lua_State *L, MapSlabCoord slb_x, MapSlabCoord slb_y) {
         lua_pushnil(L);
         return;
     }
-    lua_createtable(L, 0, 2);
+    lua_createtable(L, 0, 3);
 
     lua_pushinteger(L, slb_x);
     lua_setfield(L, -2, "slb_x");
@@ -754,7 +754,7 @@ void lua_pushRoom(lua_State *L, struct Room* room) {
         return;
     }
 
-    lua_createtable(L, 0, 2);
+    lua_createtable(L, 0, 3);
 
     lua_pushinteger(L, room->index);
     lua_setfield(L, -2, "room_idx");

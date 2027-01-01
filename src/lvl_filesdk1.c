@@ -45,6 +45,7 @@
 #include "custom_sprites.h"
 
 #include <toml.h>
+#include <limits.h>
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -927,7 +928,7 @@ TbBool update_columns_use(struct Column *cols,long ccount,struct SlabSet *sset,l
         for (k=0; k < 9; k++)
         {
             ncol = -sset[i].col_idx[k];
-            if ((ncol >= 0) && (ncol < ccount))
+            if ((ncol >= 0) && (ncol < ccount) && cols[ncol].use < SHRT_MAX)
                 cols[ncol].use++;
         }
     return true;
@@ -953,8 +954,9 @@ TbBool columns_add_static_entries(void)
           long ncol = find_column(&lcolmn);
           if (ncol == 0)
             ncol = create_column(&lcolmn);
-          struct Column* colmn = get_column(ncol);
-          colmn->bitfields |= CLF_ACTIVE;
+          if (ncol <= 0)
+              return false;
+          get_column(ncol)->bitfields |= CLF_ACTIVE;
           *wptr = -(short)ncol;
           wptr++;
         }
@@ -962,7 +964,7 @@ TbBool columns_add_static_entries(void)
     return true;
 }
 
-TbBool update_slabset_column_indices(struct Column *cols, long ccount)
+static TbBool update_slabset_column_indices(struct Column *cols, long ccount, const ColumnIndex *indices)
 {
     struct Column lcolmn;
     memset(&lcolmn,0,sizeof(struct Column));
@@ -978,15 +980,15 @@ TbBool update_slabset_column_indices(struct Column *cols, long ccount)
                 lcolmn.floor_texture = n;
                 ncol = find_column(&lcolmn);
                 if (ncol == 0)
-                {
                     ncol = create_column(&lcolmn);
-                    struct Column* colmn = get_column(ncol);
-                    colmn->bitfields |= CLF_ACTIVE;
-                }
+                // An existing match is a permanent template too.
+                if (ncol <= 0)
+                    return false;
+                get_column(ncol)->bitfields |= CLF_ACTIVE;
             } else
             {
                 if (-n < ccount)
-                    ncol = find_column(&cols[-n]);
+                    ncol = indices[-n] ? indices[-n] : find_column(&cols[-n]);
                 else
                     ncol = 0;
                 if (ncol == 0)
@@ -1001,22 +1003,6 @@ TbBool update_slabset_column_indices(struct Column *cols, long ccount)
     return true;
 }
 
-TbBool create_columns_from_list(struct Column *cols, long ccount)
-{
-    for (long i = 1; i < ccount; i++)
-    {
-        if (cols[i].use)
-        {
-            long ncol = find_column(&cols[i]);
-            if (ncol == 0)
-                ncol = create_column(&cols[i]);
-            struct Column* colmn = get_column(ncol);
-            colmn->bitfields |= CLF_ACTIVE;
-        }
-    }
-    return true;
-}
-
 TbBool load_slab_datclm_files(void)
 {
     SYNCDBG(5,"Starting");
@@ -1024,10 +1010,15 @@ TbBool load_slab_datclm_files(void)
     long slbset_tot = game.conf.slab_conf.slab_types_count * SLABSETS_PER_SLAB;
     game.slabset_num = slbset_tot;
 
-    update_columns_use(game.conf.column_conf.cols,game.conf.column_conf.columns_count,game.slabset,slbset_tot);
-    create_columns_from_list(game.conf.column_conf.cols,game.conf.column_conf.columns_count);
-    update_slabset_column_indices(game.conf.column_conf.cols,game.conf.column_conf.columns_count);
-    return true;
+    struct Column *cols = game.conf.column_conf.cols;
+    const long count = game.conf.column_conf.columns_count;
+    if (count < 0 || count > COLUMNS_COUNT)
+        return false;
+    ColumnIndex indices[COLUMNS_COUNT] = {0};
+    update_columns_use(cols, count, game.slabset, slbset_tot);
+    if (!import_slab_columns(cols, count, indices))
+        return false;
+    return update_slabset_column_indices(cols, count, indices);
 }
 
 TbBool load_slab_file(void)
@@ -1468,7 +1459,8 @@ static TbBool load_level_file(LevelNumber lvnum)
         load_map_flag_file(lvnum);
         const TbBool have_clm = load_column_file(lvnum);
         init_whole_blocks();
-        load_slab_file();
+        if (!game.unrevealed_column_idx || !load_slab_file())
+            return false;
         init_columns();
         result = load_lgtfx_file(lvnum);
         if (!result)

@@ -15,9 +15,46 @@
 #include "post_inc.h"
 
 #include <algorithm>
+#include <bitset>
 #include <cstring>
+#include <SDL3/SDL_filesystem.h>
 
 #include "kfx/save/SaveManager_Internal.h"
+
+// A slot can be replaced on disk between saves. Only compare metadata captured after a successful
+// load/write, and still check the title and campaign when timestamps have coarse resolution.
+static SDL_PathInfo world_file;
+
+int SaveManager_ReadWorldSlot(CatalogueEntry *entry)
+{
+    const int slot = GetSaveManager().WorldSlot();
+    if ((slot < 0) || (slot >= SAVE_SLOTS_LIMIT))
+        return -1;
+    // The common path for timed saves needs only this title, not a rescan of every save in the folder.
+    int title_ok;
+    const char *fname = prepare_file_fmtpath(FGrp_Save, SAVED_GAME_FILENAME, slot);
+    if (world_file.type == SDL_PATHTYPE_FILE)
+    {
+        SDL_PathInfo now;
+        if (!SDL_GetPathInfo(fname, &now) || now.type != SDL_PATHTYPE_FILE || now.size != world_file.size ||
+            now.create_time != world_file.create_time || now.modify_time != world_file.modify_time)
+            return -1;
+    }
+    const auto check = savegame::CheckFile(*GetPlatform()->GetFileSystem(), fname, entry, &title_ok, nullptr, 0);
+    return (check == SvChk_Loadable && title_ok) ? slot : -1;
+}
+
+void SaveManager_SetWorldSlot(int slot)
+{
+    GetSaveManager().SetWorldSlot(slot);
+    world_file = {};
+    if (slot >= 0)
+    {
+        const char *fname = prepare_file_fmtpath(FGrp_Save, SAVED_GAME_FILENAME, slot);
+        if (!SDL_GetPathInfo(fname, &world_file))
+            world_file = {};
+    }
+}
 
 bool SaveManager::EnsureSlot(long slot)
 {
@@ -94,10 +131,14 @@ bool SaveManager::LoadCatalogue()
     IFileSystem &filesystem = *GetPlatform()->GetFileSystem();
     // Scan the save directory to find the highest existing slot index, so the catalogue
     // can be sized to exactly the saves that exist plus one free slot to save into.
+    std::bitset<SAVE_SLOTS_LIMIT> present;
     long highest = -1;
     for (const std::string &name : filesystem.Find(prepare_file_path(FGrp_Save, "fx1g*.sav")))
     {
         const int idx = savegame::SlotFromFilename(name.c_str());
+        if (idx < 0)
+            continue;
+        present.set(idx);
         highest = std::max<long>(idx, highest);
     }
     long needed = highest + 2;               // used slots + one free slot to save into
@@ -115,11 +156,13 @@ bool SaveManager::LoadCatalogue()
     {
         CatalogueEntry *centry = &catalogue_[slot_num];
         memset(centry, 0, sizeof(CatalogueEntry));
+        if (!present.test(slot_num))
+            continue;   // sparse directories can have thousands of holes below the highest slot
         int title_ok;
-        const enum SaveCheckResult check_result = savegame::CheckFile(filesystem, prepare_file_fmtpath(FGrp_Save, SAVED_GAME_FILENAME, static_cast<int>(slot_num)),
-            centry, &title_ok, nullptr, 0);
-        if (check_result == SvChk_Missing)
-            continue;
+        const char *fname = prepare_file_fmtpath(FGrp_Save, SAVED_GAME_FILENAME, static_cast<int>(slot_num));
+        const enum SaveCheckResult check_result = savegame::CheckFile(filesystem, fname, centry, &title_ok, nullptr, 0);
+        if ((check_result == SvChk_Missing) && !filesystem.Exists(fname))
+            continue;   // a file present but unreadable is not a free slot
         if (!title_ok)
         {
             // Too damaged to read a title: list it by its file name so it's visible, and refused when picked

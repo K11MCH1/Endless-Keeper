@@ -417,6 +417,11 @@ float interpolate_synced(float previous, float current)
     return interpolate(previous, current);
 }
 
+static inline MapCoord interpolate_small_step(MapCoord previous, MapCoord step)
+{
+    return previous + (MapCoord)((float)step * interpolate_time);
+}
+
 /** interpolate_synced for an x or y map position. The chunked world's positions (about 4e8) are far past float's
  *  24 bits, where a float steps by 32: there the step is interpolated instead of the position. Normal maps keep
  *  the stock float maths. */
@@ -426,7 +431,12 @@ MapCoord interpolate_coord_synced(MapCoord previous, MapCoord current)
         return (MapCoord)interpolate_synced(previous, current);
     if (flag_is_set(game.operation_flags, GOF_Paused) || !is_feature_on(Ft_DeltaTime))
         return current;
-    return previous + (MapCoord)((float)(current - previous) * interpolate_time);
+    /* Convert the delta after widening. A distant jump can exceed both
+       the signed coordinate range and the exact integer range of a float. */
+    const int64_t step = (int64_t)current - previous;
+    if (step < -16777216 || step > 16777216)
+        return (MapCoord)(previous + (int64_t)((double)step * interpolate_time));
+    return interpolate_small_step(previous, (MapCoord)step);
 }
 
 struct ThingInterpolateResult interpolate_thing(struct Thing *thing)
@@ -445,24 +455,38 @@ struct ThingInterpolateResult interpolate_thing(struct Thing *thing)
     /* A client receives only the bytes that changed. Initialising a new
      * particle in the replicated slot corrupts the next reuse of that slot
      * across distant chunks. Draw it at its current position locally. */
-    const struct Coord3d *prev = fresh ? &thing->mappos : &thing->previous_mappos;
-    result.mappos.x.val = interpolate_coord_synced(prev->x.val, thing->mappos.x.val);
-    result.mappos.y.val = interpolate_coord_synced(prev->y.val, thing->mappos.y.val);
-    result.mappos.z.val = interpolate_synced(prev->z.val, thing->mappos.z.val);
-    result.floor_height = fresh ? thing->floor_height : interpolate_synced(thing->previous_floor_height, thing->floor_height);
-
-    // Cancel interpolation if distance to interpolate is too far. This is a
-    // catch-all to solve any remaining interpolation bugs.
-    if ((abs(prev->x.val - thing->mappos.x.val) >= 10000) ||
-        (abs(prev->y.val - thing->mappos.y.val) >= 10000) ||
-        (abs(prev->z.val - thing->mappos.z.val) >= 10000))
+    const struct Coord3d *prev = &thing->previous_mappos;
+    result.mappos = thing->mappos;
+    result.floor_height = thing->floor_height;
+    const int64_t dx = (int64_t)thing->mappos.x.val - prev->x.val;
+    const int64_t dy = (int64_t)thing->mappos.y.val - prev->y.val;
+    const int64_t dz = (int64_t)thing->mappos.z.val - prev->z.val;
+    if (!fresh && (llabs(dx) >= 10000 || llabs(dy) >= 10000 || llabs(dz) >= 10000))
     {
         ERRORLOG("The %s index %d owned by player %d moved an unrealistic distance((%d,%d,%d) to (%d,%d,%d)), refusing interpolation.",
                  thing_model_name(thing), (int)thing->index, (int)thing->owner,
                  thing->previous_mappos.x.stl.num, thing->previous_mappos.y.stl.num, thing->previous_mappos.z.stl.num,
                  thing->mappos.x.stl.num, thing->mappos.y.stl.num, thing->mappos.z.stl.num);
-        result.mappos = thing->mappos;
-        result.floor_height = thing->floor_height;
+    }
+    else if (!fresh && !flag_is_set(game.operation_flags, GOF_Paused) && is_feature_on(Ft_DeltaTime))
+    {
+        if (dx || dy)
+        {
+            if (world_paged)
+            {
+                result.mappos.x.val = interpolate_small_step(prev->x.val, (MapCoord)dx);
+                result.mappos.y.val = interpolate_small_step(prev->y.val, (MapCoord)dy);
+            }
+            else
+            {
+                result.mappos.x.val = LbLerp(prev->x.val, thing->mappos.x.val, interpolate_time);
+                result.mappos.y.val = LbLerp(prev->y.val, thing->mappos.y.val, interpolate_time);
+            }
+        }
+        if (dz)
+            result.mappos.z.val = LbLerp(prev->z.val, thing->mappos.z.val, interpolate_time);
+        if (thing->previous_floor_height != thing->floor_height)
+            result.floor_height = LbLerp(thing->previous_floor_height, thing->floor_height, interpolate_time);
     }
     offset_local_possession_shot(thing, &result.mappos);
     offset_local_possession_view(thing, &result.mappos);
@@ -940,6 +964,14 @@ static int shot_blast, shot_ray;
 static unsigned view_cells, view_skipped, view_lists;
 static int64_t view_list_ns;
 
+/* Ground passes use the same vision mask as the cell cache. The far
+ * ring and the extra water and forest samples need the real reveal
+ * state, without the scene-specific overrides applied to a cell. */
+static inline TbBool erc_revealed(const struct Map *blk)
+{
+    return map_block_revealed_in_scan(blk, my_player_number, erc_active && erc_use_vision ? &erc_vision : NULL);
+}
+
 static inline void erc_block(struct EngineCell *c, MapSubtlCoord stl_x, MapSubtlCoord stl_y, struct Map *blk)
 {
     c->blk = blk;
@@ -1036,10 +1068,7 @@ static void erc_frame_begin(long xcell)
     view_list_ns = 0;
     if (erc_check < 0)
         erc_check = getenv("KFX_PERF_CHECK") != NULL;
-    erc_use_vision = world_paged && !local_observer_rendering && !world_debug_fog_off &&
-        my_player_number < PLAYERS_COUNT;
-    if (erc_use_vision)
-        erc_vision = get_player_vision_mask(my_player_number);
+    erc_use_vision = map_scan_vision(my_player_number, &erc_vision) != NULL;
     erc_base_x = xcell - ERC_WIDTH / 2;
     engine_ao_level = ambient_occlusion_level;
     erc_ao_row = LONG_MIN;
@@ -4694,6 +4723,47 @@ static void add_draw_status_box(struct Thing *thing, struct EngineCoord *ecor)
     poly->z = coord.z;
 }
 
+/* The near and distant passes share these process-lifetime models. Resolve
+ * each name once on the game thread, including optional models that are absent. */
+enum { ForestSward = 7 };
+static const char *const forest_forms[][4] = {
+    {"forest_short"}, {"forest_tall"},
+    {"forest_pine_high","forest_pine_bent","forest_pine","forest_pine_open"},
+    {"forest_dead","forest_dead_snag","forest_dead_lean","forest_dead_fork"},
+    {"forest_stump","forest_stump_split","forest_stump_twin","forest_stump_low"},
+    {"forest_rock","forest_rock_shale","forest_rock_scatter","forest_rock_spire"},
+    {"forest_boulder","forest_boulder_plate","forest_boulder_blade","forest_boulder_pair"},
+    {"forest_sward_short","forest_sward_tall"}
+};
+
+static const unsigned forest_shifts[] = {0,0,16,6,5,6,4};
+enum { ForestForms = sizeof(forest_forms) / sizeof(forest_forms[0]) };
+static const struct CreatureModel *forest_models[ForestForms][4];
+static TbBool forest_looked_up[ForestForms][4];
+
+static const struct CreatureModel *forest_model(unsigned kind, unsigned variant)
+{
+    if (!forest_looked_up[kind][variant]) {
+        forest_models[kind][variant] = object_model_named(forest_forms[kind][variant]);
+        forest_looked_up[kind][variant] = true;
+    }
+    return forest_models[kind][variant];
+}
+
+/* At most one file read per turn. The current draw can always load the rest. */
+TbBool engine_prepare_forest_model(void)
+{
+    if (!RendererCreatureMeshesAvailable()) return false;
+    for (int kind = ForestSward; kind >= 0; --kind) {
+        for (int i = 0; i < 4 && forest_forms[kind][i]; ++i) {
+            if (forest_looked_up[kind][i]) continue;
+            forest_model(kind, i);
+            return true;
+        }
+    }
+    return false;
+}
+
 static TbBool forest_tall_at_feet(const struct Thing *thing)
 {
     if (!thing_is_creature(thing) || !RendererCreatureMeshesAvailable() || lens_mode>2 ||
@@ -4701,7 +4771,7 @@ static TbBool forest_tall_at_feet(const struct Thing *thing)
     int sx=coord_slab(thing->mappos.x.val), sy=coord_slab(thing->mappos.y.val);
     if (slab_coords_invalid(sx,sy) || (*slab_ext_ptr(get_slab_number(sx,sy))&31)!=15 ||
         get_slabmap_block(sx,sy)->kind!=SlbT_PATH || forest_cover(sx,sy)!=2) return false;
-    return object_model_named("forest_sward_tall")!=NULL;
+    return forest_model(ForestSward, 1)!=NULL;
 }
 
 static TbBool forest_under_canopy(const struct Thing *thing)
@@ -4813,7 +4883,7 @@ static unsigned short engine_remap_top_texture_blocks(MapSubtlCoord stl_x, MapSu
         MapSubtlCoord adjacent_x = slab_subtile_center(adjacent_slb_x);
         MapSubtlCoord adjacent_y = slab_subtile_center(adjacent_slb_y);
         struct Map *adjacent_map = get_map_block_at(adjacent_x, adjacent_y);
-        if (!map_block_revealed(adjacent_map, my_player_number) || !map_block_has_rendered_abyss(adjacent_map, adjacent_x, adjacent_y)) {
+        if (!erc_revealed(adjacent_map) || !map_block_has_rendered_abyss(adjacent_map, adjacent_x, adjacent_y)) {
             continue;
         }
         touches_abyss = true;
@@ -5415,7 +5485,7 @@ static void draw_abyss(const struct Column *colmn, const struct Map *mapblk, str
         MapSubtlCoord adjacent_x = stl_x + x_step1[side];
         MapSubtlCoord adjacent_y = stl_y + y_step1[side];
         struct Map *adjacent_map = get_map_block_at(adjacent_x, adjacent_y);
-        if (!map_block_revealed(adjacent_map, my_player_number) || !map_block_has_rendered_abyss(adjacent_map, adjacent_x, adjacent_y)) {
+        if (!erc_revealed(adjacent_map) || !map_block_has_rendered_abyss(adjacent_map, adjacent_x, adjacent_y)) {
             continue;
         }
         unsigned short textr_idx = engine_remap_abyss_wall_texture_blocks(stl_x, stl_y, cube, (side + 2) & 3);
@@ -5438,7 +5508,7 @@ static void draw_abyss(const struct Column *colmn, const struct Map *mapblk, str
 static unsigned short plan_door_neighbour_mask(MapSubtlCoord stl_x, MapSubtlCoord stl_y)
 {
     struct Map *mapblk = get_map_block_at(stl_x, stl_y);
-    if (!map_block_revealed(mapblk, my_player_number))
+    if (!erc_revealed(mapblk))
         return 0;
     unsigned short mask = get_map_column(mapblk)->solidmask;
     const struct Column *pc = world_plan_door_column(stl_x, stl_y);
@@ -8818,7 +8888,7 @@ static const struct Column *lod_cell_column(long sx, long sy, unsigned char *see
 {
     const MapSubtlCoord stl_x = (MapSubtlCoord)(sx * LOD_STEP + 1), stl_y = (MapSubtlCoord)(sy * LOD_STEP + 1);
     struct Map *blk = get_map_block_at(stl_x, stl_y);
-    if (!map_block_invalid(blk) && map_block_revealed(blk, my_player_number))
+    if (!map_block_invalid(blk) && erc_revealed(blk))
     {
         *seen = 1;
         return get_map_column(blk);
@@ -8902,10 +8972,10 @@ static void draw_view_far_ring(long aposc, long bposc0, long xcell, long ycell0,
                     for (long tx = gx0; tx < gx1; tx++)
                     {
                         struct Map *blk = get_map_block_at((MapSubtlCoord)tx, (MapSubtlCoord)ty);
-                        if (map_block_invalid(blk) || !map_block_revealed(blk, my_player_number))
+                        if (map_block_invalid(blk))
                             continue;
                         const long ti = get_mapwho_thing_index(blk);
-                        if (ti > 0)
+                        if (ti > 0 && erc_revealed(blk))
                             do_map_who((short)ti);
                     }
             }
@@ -10853,8 +10923,8 @@ static double forest_touch(int x, int y, const struct Coord3d *at, double now)
             if (i<0 || j<0 || i>=game.map_subtiles_x || j>=game.map_subtiles_y)
                 continue;
             struct Map *blk = get_map_block_at(i,j);
-            if (!map_block_revealed(blk, my_player_number)) continue;
             int id=get_mapwho_thing_index(blk);
+            if (!id || !erc_revealed(blk)) continue;
             for (int n=0; id && n<THINGS_COUNT; ++n)
             {
                 const struct Thing *th=thing_get(id);
@@ -11071,22 +11141,13 @@ static void forest_at(int x, int y)
     const int sx=subtile_slab(x), sy=subtile_slab(y);
     if ((*slab_ext_ptr(get_slab_number(sx,sy)) & 31)!=15 || get_slabmap_block(sx,sy)->kind!=SlbT_PATH ||
         !RendererCreatureMeshesAvailable() || lens_mode>2) return;
-    static const char *const forms[][4]={
-        {"forest_short"}, {"forest_tall"},
-        {"forest_pine_high","forest_pine_bent","forest_pine","forest_pine_open"},
-        {"forest_dead","forest_dead_snag","forest_dead_lean","forest_dead_fork"},
-        {"forest_stump","forest_stump_split","forest_stump_twin","forest_stump_low"},
-        {"forest_rock","forest_rock_shale","forest_rock_scatter","forest_rock_spire"},
-        {"forest_boulder","forest_boulder_plate","forest_boulder_blade","forest_boulder_pair"}
-    };
-    static const unsigned shifts[]={0,0,16,6,5,6,4};
     unsigned h=forest_noise(x,y);
     int cover=forest_cover(sx,sy);
     if (!cover) return;
     int kind=forest_kind(x,y);
     if (kind==2) {
         int strength=forest_elf_shadow_strength(x,y);
-        if (strength>0 && map_block_revealed(get_map_block_at(x,y),my_player_number))
+        if (strength>0 && erc_revealed(get_map_block_at(x,y)))
             forest_perch_shadow(x,y,strength);
     }
     if (cover==1 && kind==1) kind=0;
@@ -11101,7 +11162,7 @@ static void forest_at(int x, int y)
         root.y.val=y*256+128;
         root.z.val=250;
         if (cover==2) brush=forest_touch(x,y,&root,now);
-        const struct CreatureModel *grass=object_model_named(cover==1?"forest_sward_short":"forest_sward_tall");
+        const struct CreatureModel *grass=forest_model(ForestSward, cover-1);
         const char *motion=brush>=0?"brush":cover==2?"wind":"stand";
         // Bent stems part to expose their darker lower blades. The depression travels with the step.
         float bent=brush<0 ? 1.f : (float)(1.0-0.43*pow(sin(brush*3.14159265),2)*(1.-brush)*1.62);
@@ -11109,9 +11170,8 @@ static void forest_at(int x, int y)
             bent*fmin(.96,.32+.52*light)*(kind>=2?.76:1.),motion,brush>=0?brush:now+((h>>15)%100)*.04,brush>=0);
     }
     if (kind<0) return;
-    unsigned variation=kind<2?0:((h>>shifts[kind])&3);
-    const char *stem=forms[kind][variation];
-    const struct CreatureModel *mdl=object_model_named(stem);
+    unsigned variation=kind<2?0:((h>>forest_shifts[kind])&3);
+    const struct CreatureModel *mdl=forest_model(kind, variation);
     if (!mdl) return;
     struct Coord3d at={0};
     at.x.val=x*256+78+((h>>8)%101);
@@ -11146,7 +11206,7 @@ static void forest_at_far(long sx, long sy)
     const int mid_x=x+1, mid_y=y+1;
     const unsigned h=forest_noise(mid_x,mid_y);
     const float light=get_subtile_lightness(&game.lish,mid_x,mid_y)/8192.f;
-    const struct CreatureModel *grass=object_model_named(cover==1?"forest_sward_short":"forest_sward_tall");
+    const struct CreatureModel *grass=forest_model(ForestSward, cover-1);
     if (grass)
     {
         struct Coord3d root={0};
@@ -11158,17 +11218,8 @@ static void forest_at_far(long sx, long sy)
     const int kind=forest_kind(x,y);
     if (kind>=2 && kind!=5)
     {
-        static const char *const forms[][4]={
-            {"forest_short"}, {"forest_tall"},
-            {"forest_pine_high","forest_pine_bent","forest_pine","forest_pine_open"},
-            {"forest_dead","forest_dead_snag","forest_dead_lean","forest_dead_fork"},
-            {"forest_stump","forest_stump_split","forest_stump_twin","forest_stump_low"},
-            {"forest_rock","forest_rock_shale","forest_rock_scatter","forest_rock_spire"},
-            {"forest_boulder","forest_boulder_plate","forest_boulder_blade","forest_boulder_pair"}
-        };
-        static const unsigned shifts[]={0,0,16,6,5,6,4};
         const unsigned th=forest_noise(x,y);
-        const struct CreatureModel *mdl=object_model_named(forms[kind][(th>>shifts[kind])&3]);
+        const struct CreatureModel *mdl=forest_model(kind, (th>>forest_shifts[kind])&3);
         if (mdl)
         {
             struct Coord3d at={0};

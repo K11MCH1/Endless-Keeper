@@ -1748,7 +1748,6 @@ TbBool world_crown_reserved(int64_t x, int64_t y, int radius)
 static TbBool sp_place_clear(int64_t x1, int64_t y1, int64_t x2, int64_t y2, TbBool reserve_fortresses)
 {
     struct WgWorld *gen = world_generator();
-    struct WgStructRef refs[2];
     /* the start: no slab of the piece within SP_START_DIST of it */
     struct WgStructRef start;
     wg_start_ref(gen, &start);
@@ -1762,13 +1761,13 @@ static TbBool sp_place_clear(int64_t x1, int64_t y1, int64_t x2, int64_t y2, TbB
     /* (the heroes outposts keep off the pieces, which are decided first; portals and reward caves under a piece give
        way to it: in version 9 a portal stands about every 111 slabs, so nearly every whole map would cover one) */
     /* keepers (a rival pair is two of them, with its battlefield between) and fortresses keep further off */
-    if (wg_structures_in(gen, x1 - SP_KEEPER_CLEAR, y1 - SP_KEEPER_CLEAR, x2 + SP_KEEPER_CLEAR, y2 + SP_KEEPER_CLEAR,
-        1u << WgT_Keeper, refs, 2) > 0)
+    if (wg_has_structure(gen, x1 - SP_KEEPER_CLEAR, y1 - SP_KEEPER_CLEAR, x2 + SP_KEEPER_CLEAR, y2 + SP_KEEPER_CLEAR,
+        1u << WgT_Keeper))
         return (sp_why[SpW_Keeper]++, false);
     /* From v13 fortress sites are proposals. They yield to this reservation in sh_clear_site. */
     if ((!reserve_fortresses || world_gen_version() < WG_BLEND_VERSION) &&
-        wg_structures_in(gen, x1 - SP_FORT_CLEAR, y1 - SP_FORT_CLEAR, x2 + SP_FORT_CLEAR, y2 + SP_FORT_CLEAR,
-        1u << WgT_Fortress, refs, 2) > 0)
+        wg_has_structure(gen, x1 - SP_FORT_CLEAR, y1 - SP_FORT_CLEAR, x2 + SP_FORT_CLEAR, y2 + SP_FORT_CLEAR,
+        1u << WgT_Fortress))
         return (sp_why[SpW_Fortress]++, false);
     if (!world_land_fits(x1, y1, x2, y2, false))
         return (sp_why[SpW_Land]++, false);

@@ -74,8 +74,8 @@ static struct {
                                    (2026-12-07: every visit to the menu counted, so the fourth return had the picture) */
     TbClockMSec started_at;
     uint32_t frame_seen;
-    unsigned char *rgba;        /* the newest picture, opaque */
-    size_t rgba_cap;
+    int64_t taken_at;
+    const unsigned char *rgba;  /* mapped until fs_close_memory. The renderer owns its synchronous snapshot. */
     int w, h;
     uint32_t gen;
     TbBool have;
@@ -171,6 +171,7 @@ static void fs_close_memory(void)
 #endif
     FS.shared = NULL;
     FS.pictures = NULL;
+    FS.rgba = NULL;
 }
 
 /** The shared memory for pictures of w x h. */
@@ -318,10 +319,12 @@ static int fs_frame_rate(void)
         hz = atoi(test_hz);
     if (hz <= 0)
         hz = 60;
-    int n = 1;
-    while (hz / n > 90)
-        n++;
-    return max(hz / n, 30);
+    /* Keep the exact divisor in shared memory. A 165 Hz display needs 82.5,
+       otherwise one picture every two seconds must be held an extra refresh. */
+    hz = min(max(hz, 30), 1000);
+    const int n = (hz + 89) / 90;
+    FS.shared->scenery_millihz = (uint32_t)((hz * 1000 + n / 2) / n);
+    return (int)(FS.shared->scenery_millihz / 1000);
 }
 
 static TbBool fs_start_process(void)
@@ -333,11 +336,15 @@ static TbBool fs_start_process(void)
     FS.shared->fade = 255;
     FS.shared->caption[0] = '\0';
     FS.frame_seen = 0;
+    FS.taken_at = 0;
     FS.have = false;
     FS.lit = false;
     char seed[16], res1[64], res3[200], fps[40];
     snprintf(fps, sizeof(fps), "FRAMES_PER_SECOND=%d", fs_frame_rate());
-    snprintf(seed, sizeof(seed), "%u", (unsigned)(SDL_GetPerformanceCounter() % 99999989u) + 1);
+    const char *fixed = getenv("KFX_MENU_SCENERY_SEED");
+    const unsigned long number = fixed ? strtoul(fixed,NULL,10) : 0;
+    snprintf(seed, sizeof(seed), "%u", number > 0 && number <= 99999999u ? (unsigned)number :
+        (unsigned)(SDL_GetPerformanceCounter() % 99999989u) + 1);
     snprintf(res1, sizeof(res1), "INGAME_RES=%dx%dw32", FS.cap_w, FS.cap_h);
     snprintf(res3, sizeof(res3), "FRONTEND_RES=%dx%dw32 %dx%dw32 %dx%dw32", FS.cap_w, FS.cap_h, FS.cap_w, FS.cap_h, FS.cap_w, FS.cap_h);
     const char *args[48];
@@ -359,6 +366,12 @@ static TbBool fs_start_process(void)
     args[n++] = "-cfg"; args[n++] = res3;
     args[n++] = "-cfg"; args[n++] = res1;
     args[n++] = "-cfg"; args[n++] = fps;
+    /* This copy is scaled back to a two-thirds-size picture before transfer.
+       At 150% it already renders a full display's worth of world pixels.
+       Keep the actual game's sample rate untouched. */
+    if (supersampling_percent > 150) {
+        args[n++] = "-cfg"; args[n++] = "SUPERSAMPLING=150";
+    }
     args[n++] = "-cfg"; args[n++] = "DELTA_TIME=ON"; /* (frames between the turns: the glide and the creatures smooth) */
     args[n++] = "-cfg"; args[n++] = "AUTOMATIC_REPLAYS=FALSE";
     args[n++] = "-cfg"; args[n++] = "FREEZE_GAME_ON_FOCUS_LOST=FALSE";
@@ -442,35 +455,32 @@ TbBool front_scenery_on(void)
 static void fs_take_picture(void)
 {
     const uint32_t frame = FS.shared->frame;
-    if ((frame == 0) || (frame == FS.frame_seen))
+    if (frame == 0)
         return;
+    if (frame == FS.frame_seen)
+    {
+        FS.st.repeated++;
+        return;
+    }
     const uint32_t slot = (frame - 1) & 1;
     const int w = (int)FS.shared->width[slot], h = (int)FS.shared->height[slot];
     if ((w < 32) || (h < 32) || ((size_t)w * (size_t)h * 4 > FS.shared->capacity))
         return;
-    const size_t bytes = (size_t)w * (size_t)h * 4;
     const int64_t t0 = get_time_tick_ns();
-    if (bytes > FS.rgba_cap)
+    /* The child publishes opaque pixels. SubmitUIImageSized copies them into
+       a renderer-owned frame before it returns. No extra full-size staging copy. */
+    FS.rgba = FS.pictures + (size_t)slot * FS.shared->capacity;
+    if (FS.frame_seen != 0)
     {
-        unsigned char *grown = (unsigned char *)realloc(FS.rgba, bytes);
-        if (grown == NULL)
-            return;
-        FS.rgba = grown;
-        FS.rgba_cap = bytes;
+        FS.st.skipped += frame - FS.frame_seen - 1;
+        FS.st.gap_max = max(FS.st.gap_max, t0 - FS.taken_at);
     }
-    memcpy(FS.rgba, FS.pictures + (size_t)slot * FS.shared->capacity, bytes);
-    /* (opaque: the frame read back from the copy's screen may carry any alpha) */
-    for (size_t i = 3; i < bytes; i += 4)
-        FS.rgba[i] = 255;
+    FS.taken_at = t0;
     FS.w = w;
     FS.h = h;
     FS.gen++;
     FS.frame_seen = frame;
-    const int64_t took = get_time_tick_ns() - t0;
     FS.st.pictures++;
-    FS.st.take_ns += took;
-    if (took > FS.st.take_max)
-        FS.st.take_max = took;
     if (!FS.have)
     {
         SYNCLOG("Menu scenery: the first picture came %ld ms after the start", (long)(LbTimerClock() - FS.started_at));
@@ -537,6 +547,7 @@ static TbBool fs_draw(float veil)
             return front_scenery_on();
         }
     }
+    const uint32_t previous = FS.frame_seen;
     fs_take_picture();
     const int sw = (int)MyScreenWidth, sh = (int)MyScreenHeight;
     unsigned fade = FS.have ? min(FS.shared->fade, 255u) : 255u;
@@ -556,6 +567,12 @@ static TbBool fs_draw(float veil)
         const float k = max((float)sw / (float)FS.w, (float)sh / (float)FS.h);
         const int dw = (int)((float)FS.w * k + 0.999f), dh = (int)((float)FS.h * k + 0.999f);
         RendererSubmitUIImageSized(FS_SLOT_PICTURE, (sw - dw) / 2, (sh - dh) / 2, FS.w, FS.h, FS.rgba, FS.gen, dw, dh);
+        if (previous != FS.frame_seen) {
+            const int64_t took = get_time_tick_ns() - FS.taken_at;
+            FS.st.take_ns += took;
+            if (took > FS.st.take_max)
+                FS.st.take_max = took;
+        }
     }
     /* the first scene comes in from black slowly, by the menu's clock (the copy's own fade lets it in within two of
        its turns: 2026-12-07 the user, "Instead of black to instant background play, can you make it transition from

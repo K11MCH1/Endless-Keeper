@@ -1918,7 +1918,7 @@ short creature_picks_up_trap_object(struct Thing *thing)
             {
                 remove_workshop_item_from_amount_stored(cratetng->owner,
                     crate_thing_to_workshop_item_class(cratetng),
-                    crate_thing_to_workshop_item_model(cratetng), WrkCrtF_NoOffmap);
+                    crate_thing_to_workshop_item_model(cratetng), WrkCrtF_NoOffmap | WrkCrtF_Pickup);
             }
         }
     }

@@ -1193,13 +1193,14 @@ static void release_notes(const std::string &body)
             flush();
             continue;
         }
-        if (line.rfind("### ", 0) == 0)
+        const bool headline = line.rfind("# ", 0) == 0;
+        if (headline || line.rfind("### ", 0) == 0)
         {
             flush();
             ImGui::Dummy(ImVec2(0, ((g_look == LOOK_CLASSIC) ? 2 : 6) * S));
-            ImGui::PushStyleColor(ImGuiCol_Text, C_GOLD);
-            ImGui::PushFont(head_font(), 0.0f); /* (a heading speaks in the book face, whatever the notes are read in) */
-            ImGui::TextUnformatted(plain(line.substr(4)).c_str());
+            ImGui::PushStyleColor(ImGuiCol_Text, headline ? C_GOLD_HI : C_GOLD);
+            ImGui::PushFont(head_font(), headline ? 23.0f * S : 0.0f);
+            ImGui::TextWrapped("%s", plain(line.substr(headline ? 2 : 4)).c_str());
             ImGui::PopFont();
             ImGui::PopStyleColor();
         } else if (line.rfind("## ", 0) == 0)
@@ -2950,7 +2951,7 @@ int main(int argc_in, char **argv_in)
         g_up = UP_FAILED;
     }
     start_mark("update check started");
-    /* the window comes when the game behind it has its first scene (a short wait, and no longer than 12 s) */
+    /* Give the live background a bounded head start, including during automated captures. */
     bool window_shown = false;
     const Uint64 opened_at = SDL_GetTicks();
     float last_scale = 0;
@@ -3014,29 +3015,19 @@ int main(int argc_in, char **argv_in)
             }
             continue;
         }
-        if (!window_shown && !t_shot.empty())
+        if (!window_shown && g_battle)
         {
-            /* automated screenshot tests wait for the live background's first scene before showing/capturing */
-            if (g_battle)
-                engine_view_update(0.016f);
-            if (!g_battle || engine_view_ready() || (SDL_GetTicks() - opened_at > 12000))
+            /* The first shared frame can be a loading screen. Wait for the director's
+               first scene while pumping events. Keep the UI usable if the child fails. */
+            engine_view_update(0.016f);
+            if (!engine_view_ready() && (SDL_GetTicks() - opened_at < (t_shot.empty() ? 4000u : 12000u)))
             {
-                window_shown = true;
-                start_mark(engine_view_ready() ? "background ready" : "no background yet");
-                if (!t_hidden)
-                {
-                    SDL_ShowWindow(g_window);
-                    SDL_RaiseWindow(g_window);
-                }
-                start_mark("window shown");
-                engine_view_note(start_timing_line().c_str());
-                last = SDL_GetPerformanceCounter();
-                g_intro = 0;
-            } else
-            {
-                SDL_Delay(15);
+                SDL_Delay(10);
                 continue;
             }
+            start_mark(engine_view_ready() ? "background ready" : "no background yet");
+            engine_view_reveal();
+            last = SDL_GetPerformanceCounter();
         }
         if ((SDL_GetWindowFlags(g_window) & SDL_WINDOW_MINIMIZED) != 0)
         {
@@ -3109,9 +3100,7 @@ int main(int argc_in, char **argv_in)
         SDL_RenderPresent(g_renderer);
         if (!window_shown)
         {
-            /* Show the window immediately after the first frame is painted (with the cached still background
-               and UI already drawn) so the launcher opens in ~200 ms instead of blocking 3-5 s for the hidden
-               game's first live scene, which cross-fades in seamlessly once ready. */
+            /* Present once before showing the window, including the live picture when ready. */
             window_shown = true;
             if (!t_hidden)
             {

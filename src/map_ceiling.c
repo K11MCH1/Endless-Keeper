@@ -55,12 +55,11 @@ static char *ceiling_cache_cell(SubtlCodedCoords stl_num)
 
 static int find_column_height_including_lintels(struct Column *col)
 {
-    unsigned char i;
-    if (!col->solidmask)
-        return 0;
-    for (i = COLUMN_STACK_HEIGHT - 1; !col->cubes[i]; i--)
-        ;
-    return i + 1;
+    if (col->solidmask)
+        for (int i = COLUMN_STACK_HEIGHT - 1; i >= 0; --i)
+            if (col->cubes[i])
+                return i + 1;
+    return 0;
 }
 
 static int ceiling_block_is_solid_including_corners_return_height(SubtlCodedCoords stl_num, MapSubtlCoord cstl_x, MapSubtlCoord cstl_y)
@@ -157,14 +156,20 @@ static void fill_paged_ceiling_box(signed char *box, int x0, int y0, int bw, int
     for (int y = -1; y < bh; ++y)
     {
         int left = -1, diagonal = -1;
+        const struct Map *row = NULL;
         for (int x = -1; x < bw; ++x)
         {
             int bx = x0 + x, by = y0 + y;
-            struct Map *block = (bx < 0 || by < 0) ? NULL : get_map_block_at(bx, by);
+            if (x == -1 || bx % WP_CHUNK_STL == 0) {
+                const struct WorldPage *pg = wp_page_of_subtile(bx, by);
+                row = pg ? &pg->map[wp_stl_index(bx, by)] : NULL;
+            }
+            const struct Map *block = row ? row++ : (bx < 0 || by < 0) ? NULL : INVALID_MAP_BLOCK;
             int raw = -1;
             if (block != NULL)
             {
-                struct Column *col = get_map_column(block);
+                struct Column *col = block != INVALID_MAP_BLOCK && (unsigned)block->col_idx < COLUMNS_COUNT ?
+                    &game.columns_data[block->col_idx] : INVALID_COLUMN;
                 if (col->bitfields & CLF_CEILING_MASK)
                     raw = find_column_height_including_lintels(col);
                 else if (block->flags & SlbAtFlg_Blocking)
@@ -281,19 +286,26 @@ void ceiling_partially_recompute_heights(MapSubtlCoord sx, MapSubtlCoord sy, Map
             if (skip_unloaded)
             {
                 for (MapSubtlCoord cy = computation_end_stl_y - 1; (cy >= computation_start_stl_y) && (last_ux < 0); cy--)
-                    for (MapSubtlCoord cx = computation_end_stl_x - 1; cx >= computation_start_stl_x; cx--)
-                        if (wp_page_of_subtile(cx, cy) == NULL)
-                        {
+                    for (MapSubtlCoord cx = computation_end_stl_x - 1; cx >= computation_start_stl_x; )
+                    {
+                        if (!wp_page_of_subtile(cx, cy)) {
                             last_ux = cx;
                             last_uy = cy;
                             break;
                         }
+                        cx -= cx % WP_CHUNK_STL + 1;
+                    }
             }
             for (MapSubtlCoord cy = computation_start_stl_y; cy < computation_end_stl_y; cy++)
             {
+                struct Map *row = NULL;
                 for (MapSubtlCoord cx = computation_start_stl_x; cx < computation_end_stl_x; cx++)
                 {
-                    if (skip_unloaded && ((cx != last_ux) || (cy != last_uy)) && (wp_page_of_subtile(cx, cy) == NULL))
+                    if (cx == computation_start_stl_x || cx % WP_CHUNK_STL == 0) {
+                        struct WorldPage *pg = wp_page_of_subtile(cx, cy);
+                        row = pg ? &pg->map[wp_stl_index(cx, cy)] : NULL;
+                    }
+                    if (!row && skip_unloaded && (cx != last_ux || cy != last_uy))
                         continue;
                     const signed char *cell = &box[(cy - solid_check_start_stl_y) * bw + (cx - solid_check_start_stl_x)];
                     int height = *cell;
@@ -338,7 +350,10 @@ void ceiling_partially_recompute_heights(MapSubtlCoord sx, MapSubtlCoord sy, Map
                             ERRORLOG("Ceiling spiral DIFFERENT at %d,%d: %d / %d", (int)cx, (int)cy, height, ref);
                         height = ref;
                     }
-                    get_map_block_at_pos(get_subtile_number(cx, cy))->filled_subtiles = height;
+                    struct Map *dest = row ? row++ : INVALID_MAP_BLOCK;
+                    if (check && dest != get_map_block_at_pos(get_subtile_number(cx, cy)))
+                        ERRORLOG("Ceiling page DIFFERENT at %d,%d", (int)cx, (int)cy);
+                    dest->filled_subtiles = height;
                 }
             }
             free(box);
@@ -441,7 +456,7 @@ static int get_ceiling_or_floor_filled_subtiles(SubtlCodedCoords stl_num)
 }
 
 /** One subtile of ceiling_init. */
-static void ceiling_init_subtile(MapSubtlCoord stl_x, MapSubtlCoord stl_y)
+static void ceiling_init_subtile(MapSubtlCoord stl_x, MapSubtlCoord stl_y, const signed char *corners)
 {
         {
             int filled_h;
@@ -481,7 +496,16 @@ static void ceiling_init_subtile(MapSubtlCoord stl_x, MapSubtlCoord stl_y)
                     {
                         if ((cstl_y >= 0) && (cstl_y <= game.map_subtiles_y))
                         {
-                            filled_h = ceiling_block_is_solid_including_corners_return_height(get_subtile_number(stl_x + sstep->v ,stl_y + sstep->h), cstl_x, cstl_y);
+                            /* The original search transposes the offset for the block lookup,
+                               but tests the untransposed coordinates at the left/top edges.
+                               At the boundaries keep the original index wrap and corner rules. */
+                            const int x = stl_x + sstep->v, y = stl_y + sstep->h;
+                            if (corners && cstl_x && cstl_y && x > 0 && x < game.map_subtiles_x &&
+                                y > 0 && y < game.map_subtiles_y)
+                                filled_h = corners[y * game.map_subtiles_x + x];
+                            else
+                                filled_h = ceiling_block_is_solid_including_corners_return_height(
+                                    get_subtile_number(x, y), cstl_x, cstl_y);
                             if (filled_h > -1)
                             {
                                 int delta_tmp = abs(stl_x - cstl_x);
@@ -530,16 +554,38 @@ void ceiling_init()
         struct Map *mapblk;
         wp_stl_iter_init(&it);
         while (wp_stl_iter_next(&it, &stl_x, &stl_y, &mapblk))
-            ceiling_init_subtile(stl_x, stl_y);
+            ceiling_init_subtile(stl_x, stl_y, NULL);
         return;
     }
-    for (MapSubtlCoord stl_y=0; stl_y < game.map_subtiles_y; stl_y++)
+
+    /* A flat map can search the same open floor hundreds of times per wall.
+       The search reads flags and columns, never the heights written here.
+       Leave the partial-update cache and the sentinel border untouched. */
+    const int w = game.map_subtiles_x, h = game.map_subtiles_y;
+    signed char *corners = NULL;
+    if (game.ceiling_search_dist > 1 && w > 1 && h > 1 && w <= MAX_SUBTILES_X && h <= MAX_SUBTILES_Y)
+        corners = malloc((size_t)w * h);
+    if (corners)
+        for (int y = 1; y < h; ++y)
+            for (int x = 1; x < w; ++x)
+                corners[y*w+x] = ceiling_block_is_solid_including_corners_return_height(get_subtile_number(x,y), x,y);
+    const TbBool check = corners && getenv("KFX_PERF_CHECK") != NULL;
+    for (int y = 0; y < h; ++y)
     {
-        for (MapSubtlCoord stl_x=0; stl_x < game.map_subtiles_x; stl_x++)
+        for (int x = 0; x < w; ++x)
         {
-            ceiling_init_subtile(stl_x, stl_y);
+            ceiling_init_subtile(x, y, corners);
+            if (check)
+            {
+                struct Map *block = get_map_block_at(x,y);
+                int height = block->filled_subtiles;
+                ceiling_init_subtile(x, y, NULL);
+                if (height != block->filled_subtiles)
+                    ERRORLOG("Initial ceiling DIFFERENT at %d,%d: %d / %d", x, y, height, (int)block->filled_subtiles);
+            }
         }
     }
+    free(corners);
 }
 
 short ceiling_set_info(long height_max, long height_min, long step)

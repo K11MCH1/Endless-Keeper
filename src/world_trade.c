@@ -42,6 +42,7 @@
 #include "config_creature.h"
 #include "config_effects.h"
 #include "config_strings.h"
+#include "config_keeperfx.h"
 #include "creature_control.h"
 #include "creature_cube.h"
 #include "world_game_rules.h"
@@ -318,7 +319,7 @@ static void wt_clear_session_offers(struct WorldTradeSession *s)
 
 enum WtError {
     WtE_None, WtE_Unavailable, WtE_Funds, WtE_Creature, WtE_Prisoner, WtE_Gem, WtE_Heart,
-    WtE_Prison, WtE_Treasury, WtE_Inventory, WtE_GoldCap, WtE_Army
+    WtE_Prison, WtE_Treasury, WtE_Inventory, WtE_GoldCap, WtE_Army, WtE_Review
 };
 
 static const char *wt_error_text(int error)
@@ -336,6 +337,7 @@ static const char *wt_error_text(int error)
     case WtE_Inventory: return world_text("%s does not have enough Inventory space for gems.");
     case WtE_GoldCap: return world_text("%s cannot hold that much gold.");
     case WtE_Army: return world_text("%s has no room for more creatures.");
+    case WtE_Review: return world_text("Trade terms changed. Check both offers.");
     default: return "";
     }
 }
@@ -374,6 +376,50 @@ static TbBool wt_same_creature(const struct WorldTradeSlot *sl, const struct Thi
         return false;
     const struct CreatureControl *cc = creature_control_get_from_thing(t);
     return !creature_control_invalid(cc) && sl->cr_level == cc->exp_level + 1;
+}
+
+static void wt_snapshot_condition(struct WorldTradeSlot *sl, const struct Thing *t, const struct CreatureControl *cc)
+{
+    sl->cr_health = t->health;
+    sl->cr_max_hp = cc->max_health;
+    if (sl->kind == WTrK_Creature)
+    {
+        sl->paydays_owed = cc->paydays_owed;
+        sl->paydays_advanced = cc->paydays_advanced;
+    }
+}
+
+/* Refresh both sides together before either acceptance and during the trade.
+ * Better health alone can update the tooltip without revoking consent. */
+static TbBool wt_refresh_conditions(struct WorldTradeSession *s)
+{
+    TbBool review = false, healed = false;
+    for (int k = 0; k < 2; k++)
+    {
+        const struct WorldTradeSide *side = &s->side[k];
+        for (int i = 0; i < WORLD_TRADE_SLOTS; i++)
+        {
+            struct WorldTradeSlot *sl = &s->side[k].slots[i];
+            if (sl->kind != WTrK_Creature && sl->kind != WTrK_Prisoner) continue;
+            const struct Thing *t = thing_get(sl->ref_id);
+            const TbBool captive = sl->kind == WTrK_Prisoner;
+            if (!(captive ? wt_prisoner_valid_for_trade(side->plyr,t) : wt_creature_valid_for_trade(side->plyr,t)) ||
+                !wt_same_creature(sl,t))
+                continue; /* Final validation rejects these without exposing another creature's stats. */
+            const struct CreatureControl *cc = creature_control_get_from_thing(t);
+            if (t->health < sl->cr_health || cc->max_health != sl->cr_max_hp ||
+                (!captive && (cc->paydays_owed != sl->paydays_owed || cc->paydays_advanced != sl->paydays_advanced)))
+                review = true;
+            else if (t->health > sl->cr_health)
+                healed = true;
+            else
+                continue;
+            wt_snapshot_condition(sl,t,cc);
+        }
+    }
+    if (review) wt_set_error(s,WtE_Review,PLAYER_NONE);
+    else if (healed) ++s->seq;
+    return !review;
 }
 
 static void wt_execute_trade(struct WorldTradeSession *s)
@@ -556,6 +602,11 @@ static void wt_execute_trade(struct WorldTradeSession *s)
                 {
                     cleanup_current_thing_state(t);
                     change_creature_owner(t, to);
+                    /* Unlike conversion, a sale carries the disclosed pay
+                     * balance with the creature, including any prepayment. */
+                    struct CreatureControl *cc = creature_control_get_from_thing(t);
+                    cc->paydays_owed = sl->paydays_owed;
+                    cc->paydays_advanced = sl->paydays_advanced;
                     struct Coord3d pos = heart->mappos;
                     pos.x.val += (MapCoord)(((i * 97) % 513) - 256);
                     pos.y.val += (MapCoord)(((i * 131) % 513) - 256);
@@ -591,7 +642,9 @@ undo_moves:
 void world_trade_confirm(struct WorldTradeSession *s, int side, uint32_t revision)
 {
     if (!s->active || side < 0 || side > 1 || s->revision != revision || !revision) return;
-    s->error = 0;
+    if (!wt_refresh_conditions(s)) return;
+    /* One party cannot dismiss the other player's warning by accepting first. */
+    if (s->error != WtE_Review) s->error = 0;
     s->side[side].accepted = !s->side[side].accepted;
     s->seq++;
     if (s->side[0].accepted && s->side[1].accepted)
@@ -641,6 +694,8 @@ void world_trade_turn(void)
             s->active = 0;
             s->seq++;
         }
+        else
+            wt_refresh_conditions(s);
     }
 }
 
@@ -728,15 +783,15 @@ void world_trade_packet(PlayerNumber p, unsigned long par1, unsigned long par2)
             if (!ok)
                 return;
             const struct CreatureControl *cctrl = creature_control_get_from_thing(t);
+            if (creature_control_invalid(cctrl)) return;
             struct WorldTradeSlot *sl = &side->slots[slot];
             memset(sl, 0, sizeof(*sl));
             sl->kind = (uint8_t)kind;
             sl->creation_turn = t->creation_turn;
             sl->cr_model = t->model;
-            sl->cr_level = (uint8_t)(creature_control_invalid(cctrl) ? 1 : (cctrl->exp_level + 1));
+            sl->cr_level = (uint8_t)(cctrl->exp_level + 1);
             sl->ref_id = (uint16_t)t->index;
-            sl->cr_health = (int32_t)t->health;
-            sl->cr_max_hp = creature_control_invalid(cctrl) ? (int32_t)t->health : (int32_t)cctrl->max_health;
+            wt_snapshot_condition(sl,t,cctrl);
         } else if (kind == WTrK_Gem)
         {
             const uint16_t gslot = (uint16_t)par2;
@@ -834,7 +889,7 @@ struct WtListItem {
     uint8_t cr_level;
     uint8_t gem_grade;
     uint16_t ref_id;
-    char label[64];
+    uint32_t identity; /* creature creation turn or unique inventory gem ID */
 };
 
 static struct {
@@ -863,9 +918,11 @@ static struct {
     char gold_buf[16];
     uint16_t last_seq;
     uint32_t displayed_revision;
-    /* Left list items for current frame */
-    struct WtListItem items[256];
-    int item_count;
+    /* Input uses the list the player saw, even if the simulation advanced. */
+    struct WtListItem items[CREATURES_COUNT > WKS_SLOTS ? CREATURES_COUNT : WKS_SLOTS];
+    int item_count, list_tab, visible_rows;
+    GameTurn list_turn;
+    uint32_t list_revision, list_generation;
 } wt_ui;
 
 static TbBool wt_in(const float r[4], int x, int y)
@@ -903,13 +960,24 @@ TbBool world_trade_ui_open(void)
     return wt_invite_popup_open || (wt_my_session(NULL) != NULL);
 }
 
+static void wt_reset_panel_inputs(void)
+{
+    if (wt_ui.displayed_revision) wt_ui.host.key[0] = 0;
+    wt_ui.dragging = false;
+    wt_ui.gold_focus = false;
+    wt_ui.gold_buf[0] = 0;
+    wt_ui.last_seq = 0;
+    wt_ui.displayed_revision = 0;
+    wt_ui.list_revision = 0;
+    wt_ui.visible_rows = 0;
+    wt_ui.list_scroll = 0;
+}
+
 void world_trade_ui_close(void)
 {
     wt_invite_popup_open = false;
     wt_invite_from = PLAYER_NONE;
-    wt_ui.dragging = false;
-    wt_ui.gold_focus = false;
-    wt_ui.gold_buf[0] = '\0';
+    wt_reset_panel_inputs();
 }
 
 void world_trade_ui_turn(void)
@@ -944,13 +1012,7 @@ void world_trade_ui_turn(void)
         if (world_social_screen_open())
             world_social_screen_close();
     } else
-    {
-        wt_ui.dragging = false;
-        wt_ui.gold_focus = false;
-        wt_ui.gold_buf[0] = 0;
-        wt_ui.last_seq = 0;
-        wt_ui.displayed_revision = 0;
-    }
+        wt_reset_panel_inputs();
 }
 
 static TbBool wt_item_in_own_slots(const struct WorldTradeSide *mine, uint8_t kind, uint16_t ref_id)
@@ -961,77 +1023,80 @@ static TbBool wt_item_in_own_slots(const struct WorldTradeSide *mine, uint8_t ki
     return false;
 }
 
-static void wt_populate_list(const struct WorldTradeSide *mine)
+static void wt_append_item(struct WtListItem item)
 {
+    struct WtListItem *old = &wt_ui.items[wt_ui.item_count++];
+    if (old->kind != item.kind || old->ref_id != item.ref_id || old->identity != item.identity ||
+        old->cr_model != item.cr_model || old->cr_level != item.cr_level || old->gem_grade != item.gem_grade)
+    {
+        ++wt_ui.list_generation;
+        *old = item;
+    }
+}
+
+static void wt_populate_list(const struct WorldTradeSide *mine, uint32_t revision)
+{
+    if (wt_ui.list_turn == game.play_gameturn && wt_ui.list_revision == revision &&
+        wt_ui.list_tab == wt_ui.active_tab) return;
+    wt_ui.list_turn = game.play_gameturn;
+    wt_ui.list_revision = revision;
+    wt_ui.list_tab = wt_ui.active_tab;
+    const int before = wt_ui.item_count;
     wt_ui.item_count = 0;
     const PlayerNumber me = my_player_number;
-    if ((me < 0) || (me >= PLAYERS_MAX))
-        return;
-    if (wt_ui.active_tab == WtT_Creatures)
+    if (wt_ui.active_tab == WtT_Gems)
     {
-        const struct StructureList *slist = get_list_for_thing_class(TCls_Creature);
-        long i = slist->index, guard = 0;
-        while ((i > 0) && (guard++ < THINGS_COUNT) && (wt_ui.item_count < 256))
-        {
-            const struct Thing *t = thing_get(i);
-            if (thing_is_invalid(t)) break;
-            i = t->next_of_class;
-            if (!wt_creature_valid_for_trade(me, t))
-                continue;
-            if (wt_item_in_own_slots(mine, WTrK_Creature, (uint16_t)t->index))
-                continue;
-            struct WtListItem *it = &wt_ui.items[wt_ui.item_count++];
-            memset(it, 0, sizeof(*it));
-            it->kind = WTrK_Creature;
-            it->cr_model = t->model;
-            const struct CreatureControl *cctrl = creature_control_get_from_thing(t);
-            it->cr_level = (uint8_t)(creature_control_invalid(cctrl) ? 1 : (cctrl->exp_level + 1));
-            it->ref_id = (uint16_t)t->index;
-            const struct CreatureModelConfig *crconf = creature_stats_get(t->model);
-            const char *cname = (crconf != NULL) ? get_string(crconf->namestr_idx) : thing_model_name(t);
-            snprintf(it->label, sizeof(it->label), "%s  (%d)", cname, (int)it->cr_level);
-        }
-    } else if (wt_ui.active_tab == WtT_Gems)
-    {
-        for (int g = 0; (g < WKS_SLOTS) && (wt_ui.item_count < 256); g++)
+        for (int g = 0; g < WKS_SLOTS; g++)
         {
             const struct WorldKeepsakeGem *gem = &game.world_keepsakes[me][g];
-            if (!gem->id || (gem->flags&WKSF_Locked))
+            if (!gem->id || (gem->flags & WKSF_Locked) || wt_item_in_own_slots(mine,WTrK_Gem,g))
                 continue;
-            if (wt_item_in_own_slots(mine, WTrK_Gem, (uint16_t)g))
-                continue;
-            struct WtListItem *it = &wt_ui.items[wt_ui.item_count++];
-            memset(it, 0, sizeof(*it));
-            it->kind = WTrK_Gem;
-            it->gem_grade = gem->grade;
-            it->ref_id = (uint16_t)g;
-            world_keepsake_display_name(gem, it->label, sizeof(it->label));
+            wt_append_item((struct WtListItem){.kind=WTrK_Gem, .gem_grade=gem->grade, .ref_id=g, .identity=gem->id});
         }
-    } else if (wt_ui.active_tab == WtT_Prisoners)
+    }
+    else
     {
+        const TbBool captive = wt_ui.active_tab == WtT_Prisoners;
+        const uint8_t kind = captive ? WTrK_Prisoner : WTrK_Creature;
         const struct StructureList *slist = get_list_for_thing_class(TCls_Creature);
         long i = slist->index, guard = 0;
-        while ((i > 0) && (guard++ < THINGS_COUNT) && (wt_ui.item_count < 256))
+        while (i > 0 && guard++ < THINGS_COUNT && wt_ui.item_count < CREATURES_COUNT)
         {
             const struct Thing *t = thing_get(i);
             if (thing_is_invalid(t)) break;
             i = t->next_of_class;
-            if (!wt_prisoner_valid_for_trade(me, t))
-                continue;
-            if (wt_item_in_own_slots(mine, WTrK_Prisoner, (uint16_t)t->index))
-                continue;
-            struct WtListItem *it = &wt_ui.items[wt_ui.item_count++];
-            memset(it, 0, sizeof(*it));
-            it->kind = WTrK_Prisoner;
-            it->cr_model = t->model;
-            const struct CreatureControl *cctrl = creature_control_get_from_thing(t);
-            it->cr_level = (uint8_t)(creature_control_invalid(cctrl) ? 1 : (cctrl->exp_level + 1));
-            it->ref_id = (uint16_t)t->index;
-            const struct CreatureModelConfig *crconf = creature_stats_get(t->model);
-            const char *cname = (crconf != NULL) ? get_string(crconf->namestr_idx) : thing_model_name(t);
-            snprintf(it->label, sizeof(it->label), "%s  (%d)", cname, (int)it->cr_level);
+            if (!(captive ? wt_prisoner_valid_for_trade(me,t) : wt_creature_valid_for_trade(me,t)) ||
+                wt_item_in_own_slots(mine,kind,t->index)) continue;
+            const struct CreatureControl *cc = creature_control_get_from_thing(t);
+            if (creature_control_invalid(cc)) continue;
+            wt_append_item((struct WtListItem){.kind=kind, .cr_model=t->model, .cr_level=cc->exp_level+1,
+                .ref_id=t->index, .identity=(uint32_t)t->creation_turn});
         }
     }
+    if (wt_ui.item_count != before) ++wt_ui.list_generation;
+}
+
+/* A drag can span a creature death, custody change or inventory reordering.
+ * Check the snapshot before sending. The server validates the offer again. */
+static TbBool wt_drag_valid(const struct WorldTradeSide *mine)
+{
+    const struct WtListItem *it = &wt_ui.drag_item;
+    if (wt_ui.drag_from_slot >= 0)
+    {
+        const struct WorldTradeSlot *sl = &mine->slots[wt_ui.drag_from_slot];
+        if (sl->ref_id != it->ref_id || sl->kind != it->kind) return false;
+    }
+    if (it->kind == WTrK_Gem)
+    {
+        if (it->ref_id >= WKS_SLOTS) return false;
+        const struct WorldKeepsakeGem *gem = &game.world_keepsakes[my_player_number][it->ref_id];
+        return gem->id && gem->id == it->identity && !(gem->flags & WKSF_Locked);
+    }
+    const struct Thing *t = thing_get(it->ref_id);
+    if (!thing_exists(t) || (uint32_t)t->creation_turn != it->identity || t->model != it->cr_model)
+        return false;
+    return it->kind == WTrK_Creature ? wt_creature_valid_for_trade(my_player_number,t) :
+        wt_prisoner_valid_for_trade(my_player_number,t);
 }
 
 static void wt_layout_invite(void)
@@ -1190,6 +1255,42 @@ static void wt_draw_slot_content(struct UiCanvas *c, const struct WorldTradeSlot
 /******************************************************************************/
 /* Drawing */
 
+static int wt_list_row(int mx, int my, int rows)
+{
+    const float u = wt_ui.u;
+    const float height = 38.0f * u;
+    const int row = (int)floorf((my - wt_ui.list_r[1] - 4.0f*u) / height);
+    if (row < 0 || row >= rows || wt_ui.list_scroll + row >= wt_ui.item_count) return -1;
+    const float top = wt_ui.list_r[1] + 4.0f*u + row*height;
+    const float rect[4] = {wt_ui.list_r[0]+6.0f*u, top, wt_ui.list_r[2]-6.0f*u, top+height-3.0f*u};
+    return wt_in(rect,mx,my) ? row : -1;
+}
+
+/* Only a floating icon or tooltip tracks every pixel of cursor movement. */
+static int wt_hover(const struct WorldTradeSide *mine, const struct WorldTradeSide *other,
+    int mx, int my, TbBool *follows)
+{
+    if (wt_in(wt_ui.btn_acc,mx,my)) return 1;
+    if (wt_in(wt_ui.btn_close,mx,my)) return 2;
+    for (int i = 0; i < 3; i++)
+        if (wt_in(wt_ui.tab_r[i],mx,my)) return 3+i;
+    for (int i = 0; i < WORLD_TRADE_SLOTS; i++)
+    {
+        if (wt_in(wt_ui.my_slot_r[i],mx,my))
+        {
+            *follows |= mine->slots[i].kind != WTrK_None;
+            return 6+i;
+        }
+        if (wt_in(wt_ui.other_slot_r[i],mx,my))
+        {
+            *follows |= other->slots[i].kind != WTrK_None;
+            return 6+WORLD_TRADE_SLOTS+i;
+        }
+    }
+    const int row = wt_list_row(mx,my,wt_ui.visible_rows);
+    return row >= 0 ? 6+2*WORLD_TRADE_SLOTS+row : 0;
+}
+
 void world_trade_ui_draw(void)
 {
     if (!world_trade_ui_open() || netstate_dedicated())
@@ -1214,7 +1315,9 @@ void world_trade_ui_draw(void)
         const int cw = min(wt_ui.sw - x0, (int)ceilf((wt_ui.inv_win[2] - wt_ui.inv_win[0]) + 24.0f * u));
         const int ch = min(wt_ui.sh - y0, (int)ceilf((wt_ui.inv_win[3] - wt_ui.inv_win[1]) + 24.0f * u));
         char key[128];
-        snprintf(key, sizeof(key), "inv %d %d %d %d %d", (int)wt_invite_from, mx, my, cw, ch);
+        snprintf(key, sizeof(key), "inv %d %d %d %d %.5f %s", (int)wt_invite_from,
+            wt_in(wt_ui.inv_acc,mx,my), wt_in(wt_ui.inv_ref,mx,my), (int)install_info.lang_id, u,
+            wt_player_name(wt_invite_from));
         if (um_host_begin(&wt_ui.host, cw, ch, key))
         {
             const unsigned long t0 = LbTimerClock();
@@ -1244,11 +1347,21 @@ void world_trade_ui_draw(void)
     const struct WorldTradeSide *mine = &s->side[my_idx];
     const struct WorldTradeSide *other = &s->side[1 - my_idx];
     wt_layout_panel();
-    wt_populate_list(mine);
-
+    wt_populate_list(mine,s->revision);
+    const float row_h = 38.0f * u;
+    const int vis_rows = max(1, (int)((wt_ui.list_r[3] - wt_ui.list_r[1] - 8.0f * u) / row_h));
+    wt_ui.list_scroll = clamp(wt_ui.list_scroll, 0, max(0, wt_ui.item_count - vis_rows));
+    wt_ui.visible_rows = vis_rows;
+    const TbBool caret = wt_ui.gold_focus && (((LbTimerClock() / 500) % 2) == 0);
+    TbBool follows = wt_ui.dragging;
+    const int hover = wt_hover(mine,other,mx,my,&follows);
     const int cw = wt_ui.sw, ch = wt_ui.sh;
-    char key[128];
-    snprintf(key, sizeof(key), "tr %u %u %d %d %lu", (unsigned)s->seq, (unsigned)s->revision, mx, my, (unsigned long)(LbTimerClock() / 50));
+    char key[512];
+    snprintf(key, sizeof(key), "tr %u %u %u %d %d %d %d %d %d %d %d %d %.5f %s %s|%s",
+        (unsigned)s->seq, (unsigned)s->revision, (unsigned)wt_ui.list_generation, wt_ui.active_tab,
+        wt_ui.list_scroll, wt_ui.gold_focus, caret, wt_ui.dragging, hover, follows ? mx : 0,
+        follows ? my : 0, (int)install_info.lang_id, u, wt_ui.gold_buf, wt_player_name(mine->plyr),
+        wt_player_name(other->plyr));
     if (!um_host_begin(&wt_ui.host, cw, ch, key))
     {
         um_host_show(&wt_ui.host, 0, 0);
@@ -1285,10 +1398,6 @@ void world_trade_ui_draw(void)
     ui_stroke_rrect(c, wt_ui.list_r[0], wt_ui.list_r[1], wt_ui.list_r[2], wt_ui.list_r[3], 8.0f * u,
         max(1.0f, u), UIC(180, 134, 92, 110));
 
-    const float row_h = 38.0f * u;
-    const int vis_rows = max(1, (int)((wt_ui.list_r[3] - wt_ui.list_r[1] - 8.0f * u) / row_h));
-    wt_ui.list_scroll = clamp(wt_ui.list_scroll, 0, max(0, wt_ui.item_count - vis_rows));
-
     ui_canvas_clip(c, (int)wt_ui.list_r[0] + 2, (int)wt_ui.list_r[1] + 2, (int)wt_ui.list_r[2] - 2, (int)wt_ui.list_r[3] - 2);
     for (int r = 0; r < vis_rows; r++)
     {
@@ -1296,6 +1405,7 @@ void world_trade_ui_draw(void)
         if (idx >= wt_ui.item_count)
             break;
         const struct WtListItem *it = &wt_ui.items[idx];
+        char label[64];
         const float rx0 = wt_ui.list_r[0] + 6.0f * u;
         const float ry0 = wt_ui.list_r[1] + 4.0f * u + (float)r * row_h;
         const float rx1 = wt_ui.list_r[2] - 6.0f * u;
@@ -1306,16 +1416,20 @@ void world_trade_ui_draw(void)
             hot ? UIC(72, 42, 24, 210) : UIC(30, 20, 15, 175), UIC(20, 14, 10, 195), false);
         if ((it->kind == WTrK_Creature) || (it->kind == WTrK_Prisoner))
         {
+            const struct CreatureModelConfig *crconf = creature_stats_get(it->cr_model);
+            const char *name = crconf ? get_string(crconf->namestr_idx) : thing_model_name(thing_get(it->ref_id));
+            snprintf(label, sizeof(label), "%s  (%d)", name, (int)it->cr_level);
             const long spr = get_creature_model_graphics(it->cr_model, CGI_HandSymbol);
             if (spr > 0)
                 um_icon_draw(c, spr, rx0 + 4.0f * u, ry0 + 2.0f * u, rx0 + 34.0f * u, ry1 - 2.0f * u, 0.9f, 1.0f);
             ui_text_box(c, UiF_Body, 13.0f * u, rx0 + 38.0f * u, ry0, rx1 - rx0 - 42.0f * u, ry1 - ry0, 0,
-                UM_TEXT, 0.0f, true, it->label);
+                UM_TEXT, 0.0f, true, label);
         } else if (it->kind == WTrK_Gem)
         {
+            world_keepsake_display_name(&game.world_keepsakes[my_player_number][it->ref_id], label, sizeof(label));
             wt_draw_gem_diamond(c, rx0 + 18.0f * u, (ry0 + ry1) * 0.5f, 11.0f * u, it->gem_grade);
             ui_text_box(c, UiF_Body, 12.5f * u, rx0 + 36.0f * u, ry0, rx1 - rx0 - 40.0f * u, ry1 - ry0, 0,
-                wt_gem_colour(it->gem_grade), 0.0f, true, it->label);
+                wt_gem_colour(it->gem_grade), 0.0f, true, label);
         }
     }
     ui_canvas_unclip(c);
@@ -1375,7 +1489,6 @@ void world_trade_ui_draw(void)
     ui_stroke_rrect(c, wt_ui.my_gold_r[0], wt_ui.my_gold_r[1], wt_ui.my_gold_r[2], wt_ui.my_gold_r[3], 6.0f * u,
         max(1.0f, u), wt_ui.gold_focus ? UIC(255, 210, 110, 230) : UIC(165, 124, 84, 130));
     char my_gtxt[32];
-    const TbBool caret = wt_ui.gold_focus && (((LbTimerClock() / 500) % 2) == 0);
     snprintf(my_gtxt, sizeof(my_gtxt), "%s%s", (wt_ui.gold_buf[0] != '\0') ? wt_ui.gold_buf : (wt_ui.gold_focus ? "" : "0"), caret ? "_" : "");
     ui_text_box(c, UiF_Body, 15.0f * u, wt_ui.my_gold_r[0] + 10.0f * u, wt_ui.my_gold_r[1],
         (wt_ui.my_gold_r[2] - wt_ui.my_gold_r[0]) - 20.0f * u, wt_ui.my_gold_r[3] - wt_ui.my_gold_r[1], 0,
@@ -1447,6 +1560,10 @@ void world_trade_ui_draw(void)
             snprintf(lines[nlines++], WKS_LINE_BYTES, world_text("Level %d"), (int)hover_slot->cr_level);
             snprintf(lines[nlines++], WKS_LINE_BYTES, "%s  %ld / %ld", world_text("Health"),
                 (long)hover_slot->cr_health, (long)hover_slot->cr_max_hp);
+            const int outstanding = (int)hover_slot->paydays_owed - hover_slot->paydays_advanced;
+            if (hover_slot->kind == WTrK_Creature && outstanding)
+                snprintf(lines[nlines++], WKS_LINE_BYTES, "%s  %d",
+                    outstanding > 0 ? world_text("Unpaid paydays") : world_text("Prepaid paydays"), abs(outstanding));
         } else if (hover_slot->kind == WTrK_Gem)
         {
             struct WorldKeepsakeGem g;
@@ -1549,7 +1666,6 @@ TbBool world_trade_ui_inputs(void)
         return false;
     const struct WorldTradeSide *mine = &s->side[my_idx];
     wt_layout_panel();
-    wt_populate_list(mine);
 
     if (is_key_pressed(KC_ESCAPE, KMod_DONTCARE))
     {
@@ -1606,6 +1722,7 @@ TbBool world_trade_ui_inputs(void)
     if ((wheel_scrolled_up || wheel_scrolled_down) && wt_in(wt_ui.list_r, mx, my))
     {
         wt_ui.list_scroll += wheel_scrolled_up ? -2 : 2;
+        wt_ui.visible_rows = 0; /* Ignore clicks until the new rows have been drawn. */
         wheel_scrolled_up = false;
         wheel_scrolled_down = false;
         clear_key_pressed(KC_MOUSEWHEEL_UP);
@@ -1657,12 +1774,12 @@ TbBool world_trade_ui_inputs(void)
                 }
             }
             /* Begin drag from left list */
-            if (wt_in(wt_ui.list_r, mx, my))
+            if (wt_in(wt_ui.list_r, mx, my) && wt_ui.list_revision == s->revision &&
+                wt_ui.list_tab == wt_ui.active_tab)
             {
-                const float row_h = 38.0f * wt_ui.u;
-                const int r = (int)((my - (wt_ui.list_r[1] + 4.0f * wt_ui.u)) / row_h);
+                const int r = wt_list_row(mx,my,wt_ui.visible_rows);
                 const int idx = wt_ui.list_scroll + r;
-                if ((r >= 0) && (idx >= 0) && (idx < wt_ui.item_count))
+                if (r >= 0 && idx < wt_ui.item_count)
                 {
                     wt_ui.dragging = true;
                     wt_ui.drag_item = wt_ui.items[idx];
@@ -1681,6 +1798,8 @@ TbBool world_trade_ui_inputs(void)
                     wt_ui.drag_item.cr_level = mine->slots[i].cr_level;
                     wt_ui.drag_item.gem_grade = mine->slots[i].gem_grade;
                     wt_ui.drag_item.ref_id = mine->slots[i].ref_id;
+                    wt_ui.drag_item.identity = mine->slots[i].kind == WTrK_Gem ? mine->slots[i].gem_id :
+                        (uint32_t)mine->slots[i].creation_turn;
                     break;
                 }
             }
@@ -1702,12 +1821,13 @@ TbBool world_trade_ui_inputs(void)
                     break;
                 }
             }
-            if (dst_slot >= 0)
+            if (dst_slot >= 0 && wt_drag_valid(mine))
             {
                 do_sound_menu_click();
                 wt_send_pkt(WTrSub_SetSlot, (uint32_t)dst_slot | ((uint32_t)wt_ui.drag_item.kind << 8),
                     (uint32_t)wt_ui.drag_item.ref_id);
-            } else if (wt_ui.drag_from_slot >= 0)
+            } else if (dst_slot < 0 && wt_ui.drag_from_slot >= 0 &&
+                wt_ui.displayed_revision == s->revision)
             {
                 do_sound_menu_click();
                 wt_send_pkt(WTrSub_SetSlot, (uint32_t)wt_ui.drag_from_slot | ((uint32_t)WTrK_None << 8), 0);

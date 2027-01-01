@@ -18,6 +18,7 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "engine_lenses.h"
+#include <stdint.h>
 
 #include "globals.h"
 #include "bflib_basics.h"
@@ -68,9 +69,9 @@ void perspective_standard(struct XYZ *cor, struct PolyPoint *ppt)
 {
   if (cor->z >= 32)
   {
-      long i = (lens << 16) / (cor->z);
-      ppt->X = view_width_over_2 + (i * cor->x >> 16);
-      ppt->Y = view_height_over_2 - (i * cor->y >> 16);
+      int64_t i = ((int64_t)lens * 65536) / (cor->z);
+      ppt->X = view_width_over_2 + (long)((i * (int64_t)cor->x) >> 16);
+      ppt->Y = view_height_over_2 - (long)((i * (int64_t)cor->y) >> 16);
   } else
   {
     ppt->X = view_width_over_2 + cor->x;
@@ -83,9 +84,9 @@ void perspective_fisheye(struct XYZ *cor, struct PolyPoint *ppt)
 
 void pers_set_transform_matrix(struct EngineCoord *epos, const struct M33 *matx)
 {
-    long px = epos->x;
-    long py = epos->y;
-    long pz = epos->z;
+    const int64_t px = epos->x;
+    const int64_t py = epos->y;
+    const int64_t pz = epos->z;
     long long pxpy = px * py;
     long long pyr0 = py + matx->r[0].v[0];
     long long pxr1 = px + matx->r[0].v[1];
@@ -137,10 +138,10 @@ void pers_set_view_height(struct EngineCoord *epos, long len)
 void rotpers_parallel(struct EngineCoord *epos, const struct M33 *matx)
 {
     pers_set_transform_matrix(epos, matx);
-    long zoom = camera_zoom / pixel_size;
+    const int64_t zoom = camera_zoom / pixel_size;
     long tx = view_width_over_2 + ((epos->x * zoom) >> 16);
     long ty = view_height_over_2 - ((epos->y * zoom) >> 16);
-    long tz = (epos->z + (cells_away << 8)) / 2;
+    long tz = (epos->z + (int64_t)cells_away * 256) / 2;
     epos->render_distance = COORD_PER_STL * 10;
     if (tz < 32) {
         tz = 0;
@@ -180,14 +181,14 @@ void rotpers_standard(struct EngineCoord *epos, const struct M33 *matx)
     if (tz < 32)
     {
         epos->clip_flags |= 0x0100;
-        wx = tx * (1 << 16);
-        wy = ty * (1 << 16);
+        wx = tx * (INT64_C(1) << 16);
+        wy = ty * (INT64_C(1) << 16);
         epos->clip_flags |= 0x0001;
         epos->clip_flags |= 0x0002;
     } else
     {
-        wx = tx * (lens << 16) / tz;
-        wy = ty * (lens << 16) / tz;
+        wx = tx * ((int64_t)lens * 65536) / tz;
+        wy = ty * ((int64_t)lens * 65536) / tz;
         if (tz < z_threshold_near)
         {
             epos->clip_flags |= 0x0001;
@@ -217,13 +218,13 @@ void rotpers_circular(struct EngineCoord *epos, const struct M33 *matx)
     if (tz < 32)
     {
         epos->clip_flags |= 0x0100;
-        wx = tx * (8 << 16);
-        wy = ty * (8 << 16);
+        wx = tx * (INT64_C(8) << 16);
+        wy = ty * (INT64_C(8) << 16);
         epos->clip_flags |= 0x0001;
         epos->clip_flags |= 0x0002;
     } else
     {
-        long adheight = (lens << 16) / tz;
+        const int64_t adheight = ((int64_t)lens * 65536) / tz;
         if (tz < z_threshold_near)
         {
             epos->clip_flags |= 0x0001;
@@ -256,12 +257,12 @@ void rotpers_fisheye(struct EngineCoord *epos, const struct M33 *matx)
     if ((tz < 32) || (epos->render_distance < 32))
     {
         epos->clip_flags |= 0x0100;
-        wx = tx * (1 << 16);
-        wy = ty * (1 << 16);
+        wx = tx * (INT64_C(1) << 16);
+        wy = ty * (INT64_C(1) << 16);
     } else
     {
-        wx = tx * (lens << 16) / epos->render_distance;
-        wy = ty * (lens << 16) / epos->render_distance;
+        wx = tx * ((int64_t)lens * 65536) / epos->render_distance;
+        wy = ty * ((int64_t)lens * 65536) / epos->render_distance;
     }
     pers_set_view_width(epos, view_width_over_2 + (wx >> 16));
     pers_set_view_height(epos, view_height_over_2 - (wy >> 16));

@@ -52,6 +52,8 @@ TbBool custom_sprite_uses_night(int32_t sprite);
 extern const unsigned char sprite_silver_levels[SILVER_COUNT];
 TbBool custom_sprite_uses_silver(int32_t sprite);
 void init_custom_sprites(LevelNumber level_no);
+/** The hidden process is waiting for its first level before loading named icons. */
+TbBool custom_sprites_deferred(void);
 void init_custom_campaign_sprites(const char *dir_path, const char *dir_desc);
 void show_ignored_fxdata_zip_messages(void);
 void load_sprites_for_multi_front(LevelNumber lvnum);

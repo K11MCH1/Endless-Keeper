@@ -1135,7 +1135,7 @@ static const unsigned char *wbc_palette(void)
 {
     static int loaded = -1;
     if (loaded < 0)
-        loaded = (LbFileLoadAt(prepare_file_path(FGrp_StdData, "palette.dat"), wbc_file_pal) == 768) ? 1 : 0;
+        loaded = LbFileLoadExact(prepare_file_path(FGrp_StdData, "palette.dat"), wbc_file_pal, sizeof(wbc_file_pal)) ? 1 : 0;
     return loaded ? wbc_file_pal : engine_palette;
 }
 

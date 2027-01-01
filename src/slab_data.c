@@ -182,21 +182,31 @@ long slabmap_owner(const struct SlabMap *slb)
  */
 void set_slab_owner(MapSlabCoord slb_x, MapSlabCoord slb_y, PlayerNumber owner)
 {
-    struct SlabMap* slb = get_slabmap_block(slb_x,slb_y);
-    if (slabmap_block_invalid(slb))
+    struct SlabMap *slb;
+    unsigned char *texture;
+    unsigned char initial;
+    if (world_paged)
     {
-        return;
-    }
-    PlayerNumber old_owner = slb->owner;
-    struct Dungeon *dungeon = get_dungeon(owner);
-    if (dungeon->texture_pack == 0)
-    {
-        (*slab_ext_ptr(get_slab_number(slb_x,slb_y))) = (*slab_ext_initial_ptr(get_slab_number(slb_x,slb_y)));
+        struct WorldPage *page = wp_page_of_slab(slb_x, slb_y);
+        if (!page)
+            return;
+        const int i = wp_slb_index(slb_x, slb_y);
+        slb = &page->slab[i];
+        texture = &page->ext[i];
+        initial = page->ext_initial[i];
     }
     else
     {
-        (*slab_ext_ptr(get_slab_number(slb_x,slb_y))) = dungeon->texture_pack;
+        slb = get_slabmap_block(slb_x, slb_y);
+        if (slabmap_block_invalid(slb))
+            return;
+        const SlabCodedCoords i = get_slab_number(slb_x, slb_y);
+        texture = slab_ext_ptr(i);
+        initial = *slab_ext_initial_ptr(i);
     }
+    const PlayerNumber old_owner = slb->owner;
+    const struct Dungeon *dungeon = get_dungeon(owner);
+    *texture = dungeon->texture_pack ? dungeon->texture_pack : initial;
     slb->owner = owner;
     if(old_owner != owner)
     {
@@ -700,32 +710,6 @@ void update_blocks_around_slab(MapSlabCoord slb_x, MapSlabCoord slb_y)
     if (sx <= 0)
         sx = 0;
     update_blocks_in_area(sx, sy, ex, ey);
-}
-
-void update_map_collide(SlabKind slbkind, MapSubtlCoord stl_x, MapSubtlCoord stl_y)
-{
-    struct Map* mapblk = get_map_block_at(stl_x, stl_y);
-    struct Column* colmn = get_map_column(mapblk);
-    if (column_invalid(colmn)) {
-        ERRORLOG("Invalid column at (%d,%d)",(int)stl_x,(int)stl_y);
-    }
-    unsigned long smask = colmn->solidmask;
-    MapSubtlCoord stl_z;
-    for (stl_z=0; stl_z < map_subtiles_z; stl_z++)
-    {
-        if ((smask & 0x01) == 0)
-            break;
-        smask >>= 1;
-    }
-    struct SlabConfigStats* slabst = get_slab_kind_stats(slbkind);
-    unsigned long nflags;
-    if (slabst->block_flags_height < stl_z) {
-      nflags = slabst->block_flags;
-    } else {
-      nflags = slabst->noblck_flags;
-    }
-    mapblk->flags &= (SlbAtFlg_TaggedValuable|SlbAtFlg_Unexplored);
-    mapblk->flags |= nflags;
 }
 
 void collect_rooms_around_slab(MapSlabCoord slb_x, MapSlabCoord slb_y, struct Room** room_list, int room_list_len)

@@ -776,6 +776,16 @@ static void kai_train_one(struct Computer2 *comp, PlayerNumber p);
 static void kai_build_more(struct Computer2 *comp, PlayerNumber p, RoomKind kind, int slot, const char *what,
     const char *why);
 
+/* The generator returns the total match count even if only the first
+ * capacity entries fit. Its query must run only once, outside min(). */
+static int kai_structures_near(struct WgWorld *gen, int64_t x, int64_t y, int radius, unsigned mask,
+    struct WgStructRef *refs, int capacity)
+{
+    if (!gen) return 0;
+    const int count = wg_structures_in(gen, x - radius, y - radius, x + radius, y + radius, mask, refs, capacity);
+    return min(count, capacity);
+}
+
 /** Calm: what its Library levels (the player's rules), training, prisoners to torture, points of interest. */
 static void kai_nurture(struct Computer2 *comp, struct KaiState *ks, const struct KaiView *v, PlayerNumber p,
     const struct Coord3d *heart)
@@ -845,8 +855,8 @@ static void kai_nurture(struct Computer2 *comp, struct KaiState *ks, const struc
             static struct WgStructRef refs[24];
             int64_t hwx, hwy;
             world_slab_to_world(subtile_slab(heart->x.stl.num), subtile_slab(heart->y.stl.num), &hwx, &hwy);
-            const int n = (gen != NULL) ? wg_structures_in(gen, hwx - KAI_EXPLORE_R, hwy - KAI_EXPLORE_R, hwx + KAI_EXPLORE_R,
-                hwy + KAI_EXPLORE_R, (1u << WgT_Portal) | (1u << WgT_Reward), refs, 24) : 0;
+            const int n = kai_structures_near(gen, hwx, hwy, KAI_EXPLORE_R, (1u << WgT_Portal) | (1u << WgT_Reward),
+                refs, sizeof(refs) / sizeof(refs[0]));
             long best = LONG_MAX;
             for (int k = 0; k < n; k++)
             {
@@ -899,7 +909,8 @@ static void kai_nurture(struct Computer2 *comp, struct KaiState *ks, const struc
         /* (beaten outposts are left alone; three raids that never broke its door: it gives up on that one) */
         static int64_t raid_x0[PLAYERS_MAX], raid_y0[PLAYERS_MAX];
         static uint8_t raid_n[PLAYERS_MAX];
-        if (world_outpost_nearest_unbeaten(wx, wy, &x0, &y0, &exw, &eyw, &opened))
+        const TbBool have_outpost = world_outpost_nearest_unbeaten(wx, wy, &x0, &y0, &exw, &eyw, &opened);
+        if (have_outpost)
         {
             if ((raid_x0[p] != x0) || (raid_y0[p] != y0) || opened)
             {
@@ -911,7 +922,7 @@ static void kai_nurture(struct Computer2 *comp, struct KaiState *ks, const struc
         if ((raid_n[p] >= 3) && kai_logging())
             SYNCLOG("Keeper AI: player %d leaves the outpost at world slab (%ld,%ld) alone: three raids did not break in", (int)p,
                 (long)raid_x0[p], (long)raid_y0[p]);
-        if ((raid_n[p] < 3) && world_outpost_nearest_unbeaten(wx, wy, &x0, &y0, &exw, &eyw, &opened))
+        if (have_outpost && (raid_n[p] < 3))
         {
             MapSlabCoord ex, ey;
             const long dx = (long)(exw - wx), dy = (long)(eyw - wy);
@@ -938,8 +949,8 @@ static void kai_nurture(struct Computer2 *comp, struct KaiState *ks, const struc
         {
             /* the nearest fortress gate on loaded ground it has seen */
             static struct WgStructRef frefs[8];
-            const int fn = min(8, wg_structures_in(gen, wx - KAI_WX_R, wy - KAI_WX_R, wx + KAI_WX_R, wy + KAI_WX_R,
-                (1u << WgT_Fortress), frefs, 8));
+            const int fn = kai_structures_near(gen, wx, wy, KAI_WX_R, 1u << WgT_Fortress,
+                frefs, sizeof(frefs) / sizeof(frefs[0]));
             long best = LONG_MAX;
             struct Coord3d to;
             int64_t bgx = 0, bgy = 0;
@@ -3268,8 +3279,8 @@ static void kai_rival_explore(PlayerNumber p, struct Computer2 *comp, const stru
     ux /= ul;
     uy /= ul;
     static struct WgStructRef refs[32];
-    const int n = min(32, wg_structures_in(gen, hwx - KAI_WAR_EXPLORE_R, hwy - KAI_WAR_EXPLORE_R, hwx + KAI_WAR_EXPLORE_R,
-        hwy + KAI_WAR_EXPLORE_R, (1u << WgT_Portal) | (1u << WgT_Reward) | (1u << WgT_Fortress), refs, 32));
+    const int n = kai_structures_near(gen, hwx, hwy, KAI_WAR_EXPLORE_R,
+        (1u << WgT_Portal) | (1u << WgT_Reward) | (1u << WgT_Fortress), refs, sizeof(refs) / sizeof(refs[0]));
     double best = 1e18;
     int64_t tx = 0, ty = 0;
     const char *what = NULL;
@@ -3423,8 +3434,8 @@ static void kai_world_explore(PlayerNumber p, struct Computer2 *comp, const stru
     }
     const int R = KAI_WX_R + 5 * (int)kai_wx_ring[p];
     static struct WgStructRef refs[48];
-    const int n = min(48, wg_structures_in(gen, hwx - R, hwy - R, hwx + R, hwy + R,
-        (1u << WgT_Portal) | (1u << WgT_Reward) | (1u << WgT_Fortress), refs, 48));
+    const int n = kai_structures_near(gen, hwx, hwy, R,
+        (1u << WgT_Portal) | (1u << WgT_Reward) | (1u << WgT_Fortress), refs, sizeof(refs) / sizeof(refs[0]));
     double best = 1e18;
     int64_t tx = 0, ty = 0;
     const char *what = NULL;

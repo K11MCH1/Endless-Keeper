@@ -375,6 +375,7 @@ static void hash_things(void)
 static struct NsClientState ns_cl[MAX_NET_CONNECTIONS];
 
 static void cc_free(NetUserId c);
+static void cc_note_keyframe(NetUserId c);
 
 static void cl_free(NetUserId c)
 {
@@ -2360,6 +2361,13 @@ static void interest_of(NetUserId c, struct NsInterest *in)
     in->plyr = PLAYER_NONE;
     if (sim_client(c))
     {
+        /* Exercise the real spectator stream without attaching a network peer. */
+        const char *check = getenv("KFX_NET_SIMCHECK");
+        if (check && !strcmp(check, "watch"))
+        {
+            in->all = true;
+            return;
+        }
         MapSubtlCoord vx, vy;
         if (sim_view(c, &vx, &vy))
         {
@@ -3261,6 +3269,8 @@ static void build_keyframe_for(NetUserId c)
             const size_t off = offsetof(struct Game, things_data) + (size_t)i * sizeof(struct Thing);
             memset(rec + game_at + off, 0, sizeof(struct Thing));
         }
+        if (!rec_failed)
+            cc_note_keyframe(c);
         if (!rec_failed && sim_client(c) && (getenv("KFX_NET_SIMCHECK") != NULL) &&
             ((simcheck_client < 0) || (simcheck_client == c)))
         {
@@ -3316,7 +3326,7 @@ struct NsClientJob {
     TbBool failed;                  /* out of memory: the client gets a keyframe instead */
     TbBool held;                    /* its keyframe is being compressed: the record waits, raw */
     TbBool zstd;                    /* z is zstd with the own-part dictionary */
-    uint32_t things_bytes;
+    uint32_t things_bytes, control_bytes, event_bytes;
 } __attribute__((aligned(64)));     /* a cache line or two each: the workers write them at the same time */
 static struct NsClientJob cjobs[MAX_NET_CONNECTIONS];
 static int cjob_count;
@@ -3363,6 +3373,7 @@ static void job_events(struct NsClientJob *j); /* below, after the event types *
 struct NsCcClient {
     uint8_t known[(CREATURES_COUNT + 7) / 8]; /* the client has what the page copies hold of this creature's control */
     uint8_t wanted[(CREATURES_COUNT + 7) / 8];
+    uint8_t active[(CREATURES_COUNT + 7) / 8]; /* controls live in the last state sent to this client */
     uint8_t **page;                           /* [NS_CC_PAGES]: what the client has of each page (NULL: none yet) */
 } __attribute__((aligned(64)));
 static struct NsCcClient ns_cc[MAX_NET_CONNECTIONS];
@@ -3381,6 +3392,16 @@ static void cc_free(NetUserId c)
         free(cc->page);
     }
     memset(cc, 0, sizeof(*cc));
+}
+
+/* A keyframe contains the controls, including ones that may be deleted
+ * before the first delta. cl_init has already cleared the previous state. */
+static void cc_note_keyframe(NetUserId c)
+{
+    struct NsCcClient *cc = &ns_cc[c];
+    for (uint32_t k = 1; k < CREATURES_COUNT; ++k)
+        if (game.cctrl_data[k].creature_control_flags & CCFlg_Exists)
+            cc->active[k >> 3] |= (uint8_t)(1u << (k & 7));
 }
 
 /** excl_copy_page for buffers holding only the page at `off` of the game region. */
@@ -3437,9 +3458,8 @@ static void diff_client_cctrls(struct NsWriter *w, NetUserId c, const struct NsI
             cc_want_thing(cc, &game.things_data[live_list[n].idx]);
     /* its own creatures, wherever they are (its panel lists them); all of them only for a client without fog (a player
        with the map open got every creature's control, enemies in the fog too: audit 2026-11-21) */
-    if (in->all && !in->fog)
-        memset(cc->wanted, 0xFF, sizeof(cc->wanted));
-    else if ((in->plyr >= 0) && (in->plyr < PLAYERS_COUNT))
+    const TbBool whole = in->all && !in->fog;
+    if (!whole && (in->plyr >= 0) && (in->plyr < PLAYERS_COUNT))
     {
         const struct Dungeon *dungeon = get_players_num_dungeon(in->plyr);
         if (!dungeon_invalid(dungeon))
@@ -3466,8 +3486,23 @@ static void diff_client_cctrls(struct NsWriter *w, NetUserId c, const struct NsI
     memset(cc_pages_set, 0, sizeof(cc_pages_set));
     for (uint32_t k = 1; k < CREATURES_COUNT; k++)
     {
-        if ((cc->wanted[k >> 3] & (1u << (k & 7))) == 0)
+        const uint8_t bit = (uint8_t)(1u << (k & 7));
+        if (!whole && !(cc->wanted[k >> 3] & bit))
             continue;
+        const TbBool live_now = (game.cctrl_data[k].creature_control_flags & CCFlg_Exists) != 0;
+        if (whole)
+        {
+            /* A spectator needs every live control and a final clear when one
+             * disappears. Allocation and deletion both zero the entire slot.
+             * Do not materialize pages for thousands of unused controls. */
+            if (!live_now && !((cc->active[k >> 3] | cc->wanted[k >> 3]) & bit))
+                continue;
+            cc->wanted[k >> 3] |= bit;
+        }
+        if (live_now)
+            cc->active[k >> 3] |= bit;
+        else
+            cc->active[k >> 3] &= (uint8_t)~bit;
         const size_t a = NS_CC_OFF + (size_t)k * NS_CC_SIZE, b = a + NS_CC_SIZE;
         const TbBool known = (cc->known[k >> 3] & (1u << (k & 7))) != 0;
         for (uint32_t p = (uint32_t)(a / NS_PAGE); p <= (uint32_t)((b - 1) / NS_PAGE); p++)
@@ -3522,7 +3557,7 @@ static void diff_client_cctrls(struct NsWriter *w, NetUserId c, const struct NsI
         cc->known[b] |= cc->wanted[b];
 }
 
-static void simcheck_cc_apply_compare(NetUserId c, const uint8_t *from, const uint8_t *to);
+static void simcheck_cc_apply_compare(NetUserId c, const uint8_t *from, const uint8_t *to, TbBool whole);
 
 static void job_run_inner(struct NsClientJob *j);
 
@@ -3562,9 +3597,12 @@ static void job_run_inner(struct NsClientJob *j)
         return;
     }
     if ((j->c == simcheck_client) && (simcheck_things != NULL))
-        simcheck_cc_apply_compare(j->c, w->buf, w->buf + w->len);
+        simcheck_cc_apply_compare(j->c, w->buf, w->buf + w->len, j->in.all && !j->in.fog);
+    j->control_bytes = (uint32_t)w->len;
     job_put(j, w->buf, w->len);
+    const size_t before_events = j->own_len;
     job_events(j);
+    j->event_bytes = (uint32_t)(j->own_len - before_events);
     const uint8_t end = NsK_End;
     job_put(j, &end, 1);
     if (j->failed || j->held)
@@ -3832,7 +3870,7 @@ static void stream_clients(NetUserMask clients, size_t shared_end)
         j->z_len = 0;
         j->failed = false;
         j->held = kf_cl[c].waiting;
-        j->things_bytes = 0;
+        j->things_bytes = j->control_bytes = j->event_bytes = 0;
         int page_adds = 0;
         for (int b = 0; b < NS_PAGE_BUCKETS; b++)
         {
@@ -3894,7 +3932,11 @@ static void stream_clients(NetUserMask clients, size_t shared_end)
     for (int k = 0; k < cjob_count; k++)
     {
         struct NsClientJob *j = &cjobs[k];
+        /* Workers own their counters. Add the private records to the
+         * shared-region totals only after every worker has finished. */
         stats_part[NsP_Things] += j->things_bytes;
+        stats_part[NsP_Cctrl] += j->control_bytes;
+        stats_part[NsP_Events] += j->event_bytes;
         if (j->failed)
         {
             WARNLOG("Thin-client server: no memory for user %d's record at turn %lu; it gets a keyframe", (int)j->c,
@@ -6182,7 +6224,7 @@ static void simcheck_compare(NetUserId c)
 
 static uint32_t simcheck_cc_bad, simcheck_cc_compared;
 
-static void simcheck_cc_apply_compare(NetUserId c, const uint8_t *from, const uint8_t *to)
+static void simcheck_cc_apply_compare(NetUserId c, const uint8_t *from, const uint8_t *to, TbBool whole)
 {
     if (simcheck_cc == NULL)
         return;
@@ -6208,7 +6250,8 @@ static void simcheck_cc_apply_compare(NetUserId c, const uint8_t *from, const ui
     static uint8_t want[sizeof(struct CreatureControl)];
     for (uint32_t k = 1; k < CREATURES_COUNT; k++)
     {
-        if ((cc->wanted[k >> 3] & (1u << (k & 7))) == 0)
+        /* For a simulated watcher, verify skipped slots too, including retired controls. */
+        if (!whole && (cc->wanted[k >> 3] & (1u << (k & 7))) == 0)
             continue;
         const size_t a = NS_CC_OFF + (size_t)k * NS_CC_SIZE;
         if ((a < (size_t)NS_CC_PAGE_FIRST * NS_PAGE) || (a + NS_CC_SIZE > (size_t)NS_CC_PAGE_END * NS_PAGE))

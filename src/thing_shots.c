@@ -994,7 +994,10 @@ static TbBool shot_hit_object_at(struct Thing *shotng, struct Thing *target, str
         }
     }
     create_relevant_effect_for_shot_hitting_thing(shotng, target);
-    if (target->health < 0) {
+    /* world_sh_damage has already completed a destroyed objective and
+       marked it for the next object update. Only stock objects need the
+       generic kill handler here. Shot detonation still runs in both cases. */
+    if (target->health < 0 && !(target->flags & TAF_ShObjective)) {
         shot_kill_object(shotng, target);
     }
     if (shotst->area_range != 0)

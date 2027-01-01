@@ -52,7 +52,7 @@ static struct {
     TbClockMSec shown_at;
 } wl;
 
-static struct UmHost wl_host;
+static struct UmHost wl_host, dm_load_host;
 
 /** In the built-in server: the level phase before this one (its GameSetup phases come between others). */
 static int wl_child_last = -1;
@@ -95,6 +95,7 @@ void world_loading_stop(const char *why)
         return;
     wl.on = false;
     um_host_forget(&wl_host);
+    um_host_forget(&dm_load_host);
     SYNCLOG("World loading: the loading screen goes after %lu ms%s%s", (unsigned long)(LbTimerClock() - wl.since),
         (why != NULL) ? ": " : "", (why != NULL) ? why : "");
 }
@@ -223,23 +224,57 @@ static TbBool dm_loading_draw(void)
         {"WARLOCK","TROLL","ORC","DRAGON","BILE_DEMON","DARK_MISTRESS","DEMONSPAWN","FLY"},
         {"SKELETON","GHOST","VAMPIRE","ZOMBIE","LICH","WIGHT","SHADOW","VAMPIRE_LORD"}
     };
-    uint32_t key = 0;
+    const float x0 = (sw-308*columns*u)/2, y0 = (sh-(rows*54+58)*u)/2;
+    const unsigned char *portrait[DmMaxRealms];
+    int fw[DmMaxRealms] = {0}, fh[DmMaxRealms] = {0};
+    struct UmPart changes[DmMaxRealms+1];
+    int n = 0;
+    um_part(changes,&n,1,0,0,y0+35*u,sw,18*u,4*u,(uint32_t)dm_room.download);
+    uint32_t key = um_hash("%d %d %d",r->count,classic,ui_scale_percent);
     for (int i = 0; i < r->count; ++i) {
         const struct DmMember *m = &r->member[i];
         faces[i] = get_id(creature_desc,portraits[m->faction][i%8]);
         if (faces[i] <= 0) faces[i] = get_id(creature_desc,"IMP");
-        key = key*257u + m->progress + faces[i]*101;
+        portrait[i] = world_keeper_panel_face(faces[i],&fw[i],&fh[i]);
+        key = key*257u + um_hash("%s %d %d %d %d %d %d",m->name,m->slot,m->bot,m->colour,
+            dm_shade(i),faces[i],portrait[i] != NULL);
+        const float x = x0+(i%columns)*308*u, y = y0+(58+(i/columns)*54)*u;
+        um_part(changes,&n,1,0,x+55*u,y+4*u,234*u,36*u,12*u,m->progress);
     }
     char tag[80];
-    snprintf(tag,sizeof(tag),"dm %u %u %d %d",r->revision,key,classic,dm_room.download);
-    wl_host.name = "dm_loading";
-    wl_host.slot = UmSl_Front2;
-    if (um_host_begin(&wl_host,sw,sh,tag)) {
-        const unsigned long t0 = (unsigned long)LbTimerClock();
-        struct UiCanvas *c = &wl_host.canvas;
-        const float x0 = (sw-308*columns*u)/2, y0 = (sh-(rows*54+58)*u)/2;
+    snprintf(tag,sizeof(tag),"dm %u",key);
+    struct UmHost *host = &dm_load_host;
+    host->name = "dm_loading";
+    host->slot = UmSl_Front2;
+    const TbBool full = um_host_begin(host,sw,sh,tag);
+    if (!host->canvas.px || host->canvas.w != sw || host->canvas.h != sh) return false;
+    const TbBool redraw = um_host_base_begin(host,tag);
+    const TbBool cached = host->base.px && host->base.w == sw && host->base.h == sh;
+    /* The portrait atlas and roster may become ready during loading. Progress
+       alone never invalidates static art. Fall back to a full draw on low memory. */
+    if (redraw || !cached) {
+        struct UiCanvas *c = cached ? &host->base : &host->canvas;
         ui_fill_rrect(c,0,0,sw,sh,0,UIC(32,18,14,255),UIC(9,6,10,255),true);
         ui_text_box(c,UiF_Head,24*u,0,y0,sw,38*u,1,UM_GOLD,0,true,world_text("Deathmatch"));
+        for (int i = 0; i < r->count; ++i) {
+            const struct DmMember *m = &r->member[i];
+            const float x = x0+(i%columns)*308*u, y = y0+(58+(i/columns)*54)*u;
+            const float rad = classic ? 0 : 6*u;
+            uint8_t rgb[3];
+            dm_colour_rgb(m->colour,dm_shade(i),rgb);
+            ui_fill_rrect(c,x,y,x+302*u,y+49*u,rad,UIC(55,38,33,255),UIC(28,21,23,255),true);
+            ui_stroke_rrect(c,x,y,x+302*u,y+49*u,rad,max(1,u),UIC(151,105,55,255));
+            if (portrait[i]) ui_image(c,x+5*u,y+4*u,41*u,41*u,portrait[i],fw[i],fh[i],rad);
+            ui_stroke_rrect(c,x+4*u,y+4*u,x+46*u,y+45*u,rad,max(1,u),UIC(rgb[0],rgb[1],rgb[2],255));
+            char name[64];
+            if (m->bot) snprintf(name,sizeof(name),"%s %d",world_text("AI"),m->slot);
+            else snprintf(name,sizeof(name),"%s",m->name);
+            ui_text_box(c,UiF_Head,ui_text_fit(UiF_Head,14*u,0,182*u,name),x+55*u,y+4*u,182*u,23*u,0,UM_BRIGHT,0,true,name);
+        }
+    }
+    if (!cached || um_host_parts(host,changes,n,full || redraw)) {
+        struct UiCanvas *c = &host->canvas;
+        if (!cached) host->nparts = 0;
         char phase[140];
         if (dm_room.download == 100)
             snprintf(phase,sizeof(phase),"%s",world_text("Map downloaded"));
@@ -250,26 +285,15 @@ static TbBool dm_loading_draw(void)
         for (int i = 0; i < r->count; ++i) {
             const struct DmMember *m = &r->member[i];
             const float x = x0+(i%columns)*308*u, y = y0+(58+(i/columns)*54)*u;
-            const float rad = classic ? 0 : 6*u;
-            uint8_t rgb[3];
-            dm_colour_rgb(m->colour,dm_shade(i),rgb);
-            ui_fill_rrect(c,x,y,x+302*u,y+49*u,rad,UIC(55,38,33,255),UIC(28,21,23,255),true);
-            ui_stroke_rrect(c,x,y,x+302*u,y+49*u,rad,max(1,u),UIC(151,105,55,255));
-            int fw = 0, fh = 0;
-            const unsigned char *face = world_keeper_panel_face(faces[i],&fw,&fh);
-            if (face) ui_image(c,x+5*u,y+4*u,41*u,41*u,face,fw,fh,rad);
-            ui_stroke_rrect(c,x+4*u,y+4*u,x+46*u,y+45*u,rad,max(1,u),UIC(rgb[0],rgb[1],rgb[2],255));
-            char name[64], pct[12];
-            if (m->bot) snprintf(name,sizeof(name),"%s %d",world_text("AI"),m->slot);
-            else snprintf(name,sizeof(name),"%s",m->name);
+            char pct[12];
             snprintf(pct,sizeof(pct),"%d%%",m->progress);
-            ui_text_box(c,UiF_Head,ui_text_fit(UiF_Head,14*u,0,182*u,name),x+55*u,y+4*u,182*u,23*u,0,UM_BRIGHT,0,true,name);
             ui_text_box(c,UiF_Body,12*u,x+241*u,y+4*u,48*u,23*u,2,UM_SOFT,0,false,pct);
             um_bar(c,&st,x+55*u,y+31*u,x+289*u,y+39*u,m->progress/100.f);
         }
-        um_host_painted(&wl_host,t0);
+        um_host_parts_end(host);
+        um_host_painted(host,0);
     }
-    um_host_show(&wl_host,0,0);
+    um_host_show(host,0,0);
     static int last_pct = -1;
     int slowest = 100;
     for (int i = 0; i < r->count; ++i) slowest = min(slowest,r->member[i].progress);

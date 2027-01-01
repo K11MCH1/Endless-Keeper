@@ -38,7 +38,7 @@ struct DmBoard {
     unsigned char x[DmSeatLimit], y[DmSeatLimit]; /* chunk centres, map relative */
     unsigned char ground[DmMaxSide * DmMaxSide];
 };
-void wg_dm_preview(const struct DmBoard *board, const struct DmArena *arena, int realms, unsigned char *tiles);
+void wg_dm_preview(const struct DmBoard *board, const struct DmArena *arena, int realms, int reveal, unsigned char *tiles);
 void wg_dm_generate(struct DmBoard *board, unsigned seed);
 void wg_dm_border(struct DmBoard *board, unsigned seed);
 void wg_dm_board(struct WgWorld *world, const struct DmBoard *board, const struct DmArena *arena, unsigned humans);

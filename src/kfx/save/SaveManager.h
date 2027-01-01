@@ -70,6 +70,10 @@ int SaveManager_InitialiseSlots(void);
 /** Used entries, as counted by SaveManager_InitialiseSlots. */
 int SaveManager_SavedGamesCount(void);
 int SaveManager_SlotCount(void);
+/** Read the title of the slot loaded or last autosaved by this world, returning -1 if absent or damaged.
+ *  Reset on level end. This slot number never travels with the saved game. */
+int SaveManager_ReadWorldSlot(struct CatalogueEntry *entry);
+void SaveManager_SetWorldSlot(int slot);
 /** NULL when slot is out of range. Not valid across a reload of the catalogue. */
 struct CatalogueEntry *SaveManager_Entry(int slot);
 /** Fills a slot's entry from the running game, and a free entry of any kind. */
@@ -126,6 +130,8 @@ public:
     bool LoadCatalogue();
     bool InitialiseSlots();
     int SavedGamesCount() const { return saved_games_; }
+    int WorldSlot() const { return world_slot_; }
+    void SetWorldSlot(int slot) { world_slot_ = slot; }
     int SlotCount() const { return (int)slot_count_; }
     CatalogueEntry *Entry(int slot);
     bool FillSlot(int slot, const char *textname);
@@ -159,6 +165,7 @@ private:
     std::vector<CatalogueEntry> catalogue_;
     long slot_count_ = 0;      // logical length: the slots the menus range over
     int saved_games_ = 0;
+    int world_slot_ = -1;
 };
 
 SaveManager &GetSaveManager();

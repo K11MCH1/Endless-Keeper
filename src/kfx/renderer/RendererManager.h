@@ -290,6 +290,8 @@ void RendererUpdateAnimatedTiles(void);
  *  now (so the level's textures and targets are made first); `when` names the moment (a string literal). Any thread. */
 /** Endless Keeper (2026-12-03): a tile set's pixels were (re)loaded; the GPU tile atlas uploads it again. Any thread. */
 void RendererTileSetChanged(int set);
+/** Reserve a layer so a prepared scenery set uploads before the camera arrives. */
+void RendererPrepareTileSet(int set);
 void RendererRequestVideoMemoryLog(const char* when, int delay_frames);
 /** Render thread, once a frame: the `when` of a request that is due now (and takes it), else NULL. */
 const char* RendererTakeVideoMemoryLogDue(void);

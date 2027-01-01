@@ -211,9 +211,10 @@ static void rt_assault_server(void)
 }
 
 /* The pool variant recreates a stuck melee after both seals have
- * opened. Put the Lord and one deployed fighter in a real pool, hold
- * their movement briefly, then observe the hand and actual landing. */
-static ThingIndex rt_pool_fighter;
+ * opened. Keep the contact in place while higher-priority enemies are
+ * dealt with. The computer must issue the order and land the fighter. */
+static ThingIndex rt_pool_fighter,rt_pool_lord;
+static GameTurn rt_pool_fighter_born,rt_pool_lord_born,rt_pool_started;
 static int rt_pool_picked,rt_pool_dry;
 
 static void rt_assistpool_contact(PlayerNumber p,PlayerNumber black)
@@ -248,14 +249,18 @@ static void rt_assistpool_contact(PlayerNumber p,PlayerNumber black)
     spot.z.val=get_floor_height_at(&spot);
     move_thing_in_map(lord,&spot);
     reset_interpolation_of_thing(lord);
-    creature_control_get_from_thing(lord)->stopped_for_hand_turns=240;
+    rt_pool_lord=lord->index;
+    rt_pool_lord_born=lord->creation_turn;
+    creature_control_get_from_thing(lord)->stopped_for_hand_turns=24;
     spot.x.val+=COORD_PER_STL;
     spot.z.val=get_floor_height_at(&spot);
     initialise_thing_state(friend_tng,CrSt_CreatureDoingNothing);
     move_thing_in_map(friend_tng,&spot);
     reset_interpolation_of_thing(friend_tng);
-    creature_control_get_from_thing(friend_tng)->stopped_for_hand_turns=180;
+    creature_control_get_from_thing(friend_tng)->stopped_for_hand_turns=24;
     rt_pool_fighter=friend_tng->index;
+    rt_pool_fighter_born=friend_tng->creation_turn;
+    rt_pool_started=game.play_gameturn;
     rt_check("contact",bloody_pool_protects(lord) && bloody_pool_at(spot.x.stl.num,spot.y.stl.num),
         "fighter %d beside protected Lord %d in a pool %d slabs from the Heart",rt_pool_fighter,lord->index,best);
 }
@@ -273,13 +278,36 @@ static void rt_assistcastle_server(void)
     const TbBool pool=!strcmp(rt_scen()->name,"assistpool");
     if (pool && rt_pool_fighter)
     {
-        const struct Thing *u=thing_get(rt_pool_fighter);
-        if (thing_exists(u) && u->owner==p && u->creation_turn==220)
+        struct Thing *u=thing_get(rt_pool_fighter);
+        if (thing_exists(u) && u->class_id==TCls_Creature && u->owner==p && u->creation_turn==rt_pool_fighter_born)
         {
-            if (thing_is_in_computer_power_hand_list(u,p) && thing_is_picked_up(u)) rt_pool_picked=1;
-            if (rt_pool_picked && !thing_is_picked_up(u) && u->health>0 &&
-                slabmap_owner(get_slabmap_block(subtile_slab(u->mappos.x.stl.num),subtile_slab(u->mappos.y.stl.num)))==p)
+            if (!rt_pool_picked && thing_is_in_computer_power_hand_list(u,p) && thing_is_picked_up(u))
+            {
+                rt_pool_picked=1;
+                rt_value("pickup","fighter %d after %lu turns",u->index,(unsigned long)(t-rt_pool_started));
+            }
+            /* An exposed Vampire outranks the lure. A fixed 180-turn stop
+             * could expire hundreds of turns before the party tried it.
+             * Never move either actor again or interfere with a pickup. */
+            if (!rt_pool_picked && t%20==0 && t-rt_pool_started<1800 && !thing_is_picked_up(u) && u->health>0)
+            {
+                struct Thing *lord=thing_get(rt_pool_lord);
+                if (thing_exists(lord) && lord->class_id==TCls_Creature && lord->owner==black &&
+                    lord->creation_turn==rt_pool_lord_born && !thing_is_picked_up(lord) && bloody_pool_protects(lord))
+                {
+                    struct CreatureControl *cc=creature_control_get_from_thing(u);
+                    struct CreatureControl *lc=creature_control_get_from_thing(lord);
+                    cc->stopped_for_hand_turns=max(cc->stopped_for_hand_turns,24);
+                    lc->stopped_for_hand_turns=max(lc->stopped_for_hand_turns,24);
+                }
+            }
+            if (rt_pool_picked && !rt_pool_dry && !thing_is_picked_up(u) && u->health>0 &&
+                slabmap_owner(get_slabmap_block(subtile_slab(u->mappos.x.stl.num),subtile_slab(u->mappos.y.stl.num)))==p &&
+                !bloody_pool_at(u->mappos.x.stl.num,u->mappos.y.stl.num))
+            {
                 rt_pool_dry=1;
+                rt_value("landing","fighter %d on dry owned ground after %lu turns",u->index,(unsigned long)(t-rt_pool_started));
+            }
         }
     }
     if (t%20) return;
@@ -2742,7 +2770,7 @@ static void rt_assistline_server(void)
     const GameTurn t=game.play_gameturn;
     MapSlabCoord hx,hy;
     if (p<0 || t<2480 || !rt_heart_slab(p,&hx,&hy)) return;
-    static int reserved,doors,traps,completed,armed,locked;
+    static int reserved,doors,traps,completed,armed,locked,extra_traps,extra_doors;
     struct Dungeon *d=get_players_num_dungeon(p);
     if (t==2480)
     {
@@ -2810,6 +2838,17 @@ static void rt_assistline_server(void)
         player_add_offmap_gold(p,60000);
     }
     if (t<=2640) return;
+    /* A crate carried away for a paid plan is no longer on the shelf.
+       A later manufacture can correct the count and hide a stale slot. */
+    const int alarm=get_id(trap_desc,"ALARM"), wood=get_id(door_desc,"WOOD");
+    if (alarm>0 && wood>0) {
+        const int loose_traps=d->mnfct_info.trap_amount_placeable[alarm] -
+            d->mnfct_info.trap_amount_stored[alarm] - d->mnfct_info.trap_amount_offmap[alarm];
+        const int loose_doors=d->mnfct_info.door_amount_placeable[wood] -
+            d->mnfct_info.door_amount_stored[wood] - d->mnfct_info.door_amount_offmap[wood];
+        extra_traps=max(extra_traps,loose_traps);
+        extra_doors=max(extra_doors,loose_doors);
+    }
     doors=max(doors,gates);
     traps=max(traps,plates);
     if (t%480==0)
@@ -2819,6 +2858,8 @@ static void rt_assistline_server(void)
     {
         rt_check("prepare",doors && traps,"%d door and %d trap plans on the approach",doors,traps);
         rt_check("passage",doors && !locked,"%d locked door sightings",locked);
+        rt_check("stock",alarm>0 && wood>0 && armed && completed && !extra_traps && !extra_doors,
+            "excess placeable stock during delivery: %d traps and %d doors",extra_traps,extra_doors);
         rt_check("ready",armed && completed && d->lvstats.manufactured_items>=2,
             "built door %d, armed trap %d, %ld boxes",completed,armed,(long)d->lvstats.manufactured_items);
         rt_done();

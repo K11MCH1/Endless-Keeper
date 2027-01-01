@@ -12,6 +12,7 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "ui_molten.h"
+#include <SDL3/SDL_init.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -534,6 +535,9 @@ TbBool um_host_flat(void)
 
 TbBool um_host_begin(struct UmHost *h, int cw, int ch, const char *key)
 {
+    h->paint_started_ns = get_time_tick_ns(); /* parts can repaint even on a base hit */
+    h->canvas.parallel_for = SDL_IsMainThread() ? kfx_parallel_for : NULL;
+    h->base.parallel_for = h->glass.parallel_for = h->canvas.parallel_for;
     char full[sizeof(h->key)];
     snprintf(full, sizeof(full), "%dx%d %d|%s", cw, ch, (int)um_host_flat(), key);
     if ((h->canvas.px != NULL) && (h->canvas.w == cw) && (h->canvas.h == ch) && (strcmp(full, h->key) == 0))
@@ -620,10 +624,15 @@ static void union_rect(int *d, const struct UmPart *p)
     d[3] = max(d[3], p->y1);
 }
 
+static TbBool part_equal(const struct UmPart *o, const struct UmPart *p)
+{
+    return o->hash == p->hash && o->x0 == p->x0 && o->y0 == p->y0 && o->x1 == p->x1 && o->y1 == p->y1;
+}
+
 TbBool um_host_parts(struct UmHost *h, const struct UmPart *parts, int n, TbBool full)
 {
     struct UiCanvas *c = &h->canvas;
-    if ((c->px == NULL) || (h->base.px == NULL))
+    if (!c->px || !h->base.px || h->base.w != c->w || h->base.h != c->h)
         return false;
     n = min(n, UM_PARTS);
     int d[4] = {0, 0, 0, 0};
@@ -636,7 +645,7 @@ TbBool um_host_parts(struct UmHost *h, const struct UmPart *parts, int n, TbBool
         for (int i = 0; i < n; i++)
         {
             const struct UmPart *o = &h->parts[i], *p = &parts[i];
-            if ((o->hash == p->hash) && (o->x0 == p->x0) && (o->y0 == p->y0) && (o->x1 == p->x1) && (o->y1 == p->y1))
+            if (part_equal(o, p))
                 continue;
             union_rect(d, o);
             union_rect(d, p);
@@ -652,10 +661,94 @@ TbBool um_host_parts(struct UmHost *h, const struct UmPart *parts, int n, TbBool
         return false;
     /* the base under it, then the live part painted in it only */
     for (int y = d[1]; y < d[3]; y++)
-        memcpy(c->px + ((size_t)y * c->w + d[0]) * 4, h->base.px + ((size_t)y * c->w + d[0]) * 4, (size_t)(d[2] - d[0]) * 4);
+    {
+        const size_t pos = ((size_t)y * c->w + d[0]) * 4;
+        const size_t size = (size_t)(d[2] - d[0]) * 4;
+        memcpy(c->px + pos, h->base.px + pos, size);
+    }
     ui_canvas_clip(c, d[0], d[1], d[2], d[3]);
     memcpy(h->dirty, d, sizeof(d));
     return true;
+}
+
+/* Merge intersecting boxes before painting. Restart after a merge because
+ * its expanded bounds may now intersect a previous region. A pixel covered
+ * twice would receive a glow or translucent fill twice. */
+static int add_region(struct UmRegions *regions, int count, struct UmPart p)
+{
+    for (int i = 0; i < count; ) {
+        const int *d = regions->box[i];
+        if (p.x1 <= d[0] || p.x0 >= d[2] || p.y1 <= d[1] || p.y0 >= d[3]) {
+            ++i;
+            continue;
+        }
+        p.x0 = min(p.x0, d[0]);
+        p.y0 = min(p.y0, d[1]);
+        p.x1 = max(p.x1, d[2]);
+        p.y1 = max(p.y1, d[3]);
+        if (i != --count)
+            memcpy(regions->box[i], regions->box[count], sizeof(regions->box[i]));
+        i = 0;
+    }
+    if (count == UmMaxRegions) return -1;
+    int *r = regions->box[count];
+    r[0] = p.x0;
+    r[1] = p.y0;
+    r[2] = p.x1;
+    r[3] = p.y1;
+    return count + 1;
+}
+
+int um_host_overlay_parts(struct UmHost *h, const struct UmPart *parts, int n, TbBool full, struct UmRegions *regions)
+{
+    struct UiCanvas *c = &h->canvas;
+    if (!c->px) return 0;
+    n = min(n, UM_PARTS);
+    int count = 0;
+    int d[4] = {0};
+    if (full) {
+        d[2] = c->w;
+        d[3] = c->h;
+        count = -1;
+    } else {
+        /* A popup can insert or remove controls in the middle. An unchanged
+         * suffix keeps its z order and will also be repainted where it overlaps. */
+        int old_end = h->nparts, new_end = n;
+        if (old_end != new_end) {
+            while (old_end && new_end && part_equal(&h->parts[old_end-1], &parts[new_end-1])) {
+                --old_end;
+                --new_end;
+            }
+        }
+        for (int i = 0; i < max(old_end, new_end); ++i) {
+            if (i < old_end && i < new_end && part_equal(&h->parts[i], &parts[i])) continue;
+            for (int k = 0; k < 2; ++k) {
+                if (i >= (k ? new_end : old_end)) continue;
+                struct UmPart b = k ? parts[i] : h->parts[i];
+                b.x0 = max(0, b.x0);
+                b.y0 = max(0, b.y0);
+                b.x1 = min(c->w, b.x1);
+                b.y1 = min(c->h, b.y1);
+                if (b.x1 <= b.x0 || b.y1 <= b.y0) continue;
+                union_rect(d, &b);
+                if (count >= 0) count = add_region(regions, count, b);
+            }
+        }
+    }
+    memcpy(h->parts, parts, sizeof(*parts) * (size_t)n);
+    h->nparts = n;
+    if (!count) return 0;
+    if (count < 0) {
+        memcpy(regions->box[0], d, sizeof(d));
+        count = 1;
+    }
+    memcpy(h->dirty, d, sizeof(d));
+    for (int i = 0; !full && i < count; ++i) {
+        const int *r = regions->box[i];
+        for (int y = r[1]; y < r[3]; ++y)
+            memset(c->px + ((size_t)y * c->w + r[0]) * 4, 0, (size_t)(r[2]-r[0]) * 4);
+    }
+    return count;
 }
 
 void um_host_parts_end(struct UmHost *h)
@@ -676,7 +769,16 @@ void um_host_painted(struct UmHost *h, unsigned long started_ms)
         h->dirty[3] = h->canvas.h;
     }
     h->paints++;
-    h->paint_ms = (unsigned long)LbTimerClock() - started_ms;
+    /* Some older panels pass the completion time. Measure all cache misses from begin. */
+    (void)started_ms;
+    const int64_t elapsed = get_time_tick_ns() - h->paint_started_ns;
+    h->paint_ms = (unsigned long)((elapsed + 500000) / 1000000);
+    static int timing = -1;
+    if (timing < 0)
+        timing = getenv("KFX_UI_PAINT_TIMING") != NULL;
+    if (timing)
+        SYNCLOG("UI paint: %s %dx%d dirty %dx%d %.3f ms", h->name ? h->name : "window",
+            h->canvas.w, h->canvas.h, h->dirty[2]-h->dirty[0], h->dirty[3]-h->dirty[1], (double)elapsed / 1e6);
     if (um_dumping() && (h->canvas.px != NULL))
     {
         char path[640];

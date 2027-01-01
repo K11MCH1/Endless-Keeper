@@ -1085,9 +1085,10 @@ enum SaveLoadOutcome SaveManager::Load(int slot_num, enum SaveCheckResult *why)
     local_state.roomspace_size = DEFAULT_USER_ROOMSPACE_WIDTH;
     PaletteSetUserPalette(get_local_user(), engine_palette);
     apply_local_user_preferences(get_local_user(), UPF_ApplyOnLoad);
-    if (!world_camera_restore_user(get_local_user(), player->id_number)) {
-        init_local_cameras(player);
-    }
+    // Restoring updates the user's pose, but a direct load has no join keyframe
+    // to create the local cameras. Initialize them from the resulting pose.
+    world_camera_restore_user(get_local_user(), player->id_number);
+    init_local_cameras(player);
     // Update the lights system state
     load_steps.Mark("packets + state");
     // Endless Keeper: the things' tile lists checked, and built again when a save has them broken
@@ -1119,6 +1120,7 @@ enum SaveLoadOutcome SaveManager::Load(int slot_num, enum SaveCheckResult *why)
     SAVELOG("loaded level %d of %s", game.continue_level_number, campaign.name);
     SYNCLOG("Save load timing: %ld ms; %s", load_steps.Total(), load_steps.text.empty() ? "no step over 20 ms" : load_steps.text.c_str());
 
+    SaveManager_SetWorldSlot(slot_num);
     api_event("GAME_LOADED");
 
     return SvLoad_Done;

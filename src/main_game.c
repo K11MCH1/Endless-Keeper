@@ -34,6 +34,7 @@
 #include "frontmenu_ingame_tabs.h"
 #include "frontmenu_ingame_map.h"
 #include "game_heap.h"
+#include "kfx_jobs.h"
 #include "game_legacy.h"
 #include "replay.h"
 #include "game_merge.h"
@@ -43,6 +44,7 @@
 #include "lens_api.h"
 #include "config_sounds.h"
 #include "lvl_filesdk1.h"
+#include "map_columns.h"
 #include "lua_base.h"
 #include "lua_triggers.h"
 #include "net_exchange_common.h"
@@ -243,6 +245,12 @@ static TbBool init_level(void)
     world_attract_mark("level configs");
     level_load_time_phase(LevelLoadTime_GameSetup);
     check_and_auto_fix_stats();
+    if (world_attract_active())
+    {
+        // init_keeper left these until the background had its level data.
+        init_top_texture_to_cube_table();
+        init_censorship();
+    }
     // Config is fully loaded and fixed up here, and the level script hasn't run
     // any commands yet: this is the baseline the save-time config overlay diffs
     // against (save-format spec 5.3/13.1 P5.3).
@@ -575,13 +583,25 @@ CoroutineLoopState set_not_has_quit(CoroutineLoop *context)
 
 /******************************************************************************/
 
+/* Zeroing Game faults in over 100 MiB at startup. Give the existing
+ * workers disjoint one-MiB ranges before any game data is published. */
+#define GAME_CLEAR_BLOCK (1024u * 1024u)
+static void clear_game_blocks(uint32_t start, uint32_t end, uint32_t thread, void *args)
+{
+    (void)thread;
+    (void)args;
+    const size_t first = (size_t)start * GAME_CLEAR_BLOCK;
+    const size_t limit = min(sizeof(game), (size_t)end * GAME_CLEAR_BLOCK);
+    memset((unsigned char *)&game + first, 0, limit - first);
+}
+
 /**
  * Clears the Game structure completely, and copies startup parameters
  * from start_params structure.
  */
 void clear_complete_game(void)
 {
-    memset(&game, 0, sizeof(struct Game));
+    kfx_parallel_for((sizeof(game) + GAME_CLEAR_BLOCK - 1) / GAME_CLEAR_BLOCK, 1, clear_game_blocks, NULL);
     local_state.fast_forward = 0;
     local_state.process_turn_time = 0;
     local_state.delta_time = 0;

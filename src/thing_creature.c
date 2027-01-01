@@ -7933,7 +7933,8 @@ void direct_control_pick_up_or_drop(NetUserId user, struct Thing *creatng)
                             {
                                 return;
                             }
-                            if (remove_workshop_item_from_amount_stored(picktng->owner, crate_thing_to_workshop_item_class(picktng), crate_thing_to_workshop_item_model(picktng), WrkCrtF_NoOffmap) != WrkCrtS_Stored)
+                            if (remove_workshop_item_from_amount_stored(picktng->owner, crate_thing_to_workshop_item_class(picktng),
+                                    crate_thing_to_workshop_item_model(picktng), WrkCrtF_NoOffmap | WrkCrtF_Pickup) != WrkCrtS_Stored)
                             {
                                 return;
                             }

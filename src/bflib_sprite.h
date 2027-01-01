@@ -106,6 +106,8 @@ TbBool add_sprite(struct TbSpriteSheet * sheet, unsigned short width, unsigned s
 #else
 TbBool add_sprite(struct TbSpriteSheet * sheet, unsigned char width, unsigned char height, int size, const void * data);
 #endif
+/** Remove only the last count sprites added with add_sprite. File entries stay intact. */
+TbBool discard_appended_sprites(struct TbSpriteSheet *sheet, long count);
 long num_sprites(const struct TbSpriteSheet *);
 
 #define load_font(data_fname, index_fname) load_spritesheet(data_fname, index_fname)

@@ -35,6 +35,7 @@
 #define PSAPI_VERSION 2 /* GetProcessMemoryInfo is kernel32's K32GetProcessMemoryInfo (Windows 7 and later): no psapi.dll */
 #include <windows.h>
 #include <psapi.h>
+#include "kfx/platform/SaveTrace.h"
 #endif
 #include "bflib_basics.h"
 #include "bflib_datetm.h"
@@ -327,9 +328,51 @@ void lag_watch_turn(int64_t ns, TbBool counted)
     lw_window(now);
 }
 
+/* Compare a slow handoff interval with work actually charged to the main
+ * thread. QPC ticks let a menu and its separate scenery process be aligned.
+ * Process page faults include soft faults and activity on other threads. */
+#ifdef _WIN32
+static void lw_frame_sample(TbBool menu, int64_t now, int64_t draw, int64_t present)
+{
+    static int enabled = -1;
+    if (enabled < 0)
+        enabled = getenv("KFX_FRAME_STALLS") != NULL;
+    if (!enabled)
+        return;
+    static int64_t last;
+    static TbBool was_menu;
+    static uint64_t cycles;
+    static uint32_t faults;
+    static int count;
+    const uint64_t current = kfx_thread_cycles();
+    const uint32_t pages = kfx_process_faults();
+    const int64_t span = now - last;
+    if (!last || menu != was_menu || span <= 0 || span > 10000 * NS_PER_MS)
+        count = 0;
+    else if (++count >= 120 || span >= 25 * NS_PER_MS)
+    {
+        LARGE_INTEGER stamp;
+        if (QueryPerformanceCounter(&stamp))
+            SYNCLOG("Frame sample %s tick %lld span %.3f draw %.3f handoff %.3f cycles %llu faults %lu",
+                menu ? "menu" : "game", (long long)stamp.QuadPart, (double)span / NS_PER_MS,
+                (double)draw / NS_PER_MS, (double)present / NS_PER_MS,
+                (unsigned long long)(cycles && current >= cycles ? current - cycles : 0),
+                (unsigned long)(faults && pages >= faults ? pages - faults : 0));
+        count = 0;
+    }
+    was_menu = menu;
+    last = now;
+    cycles = current;
+    faults = pages;
+}
+#endif
+
 void lag_watch_frame(int64_t draw_ns, int64_t present_ns)
 {
     const int64_t now = get_time_tick_ns();
+#ifdef _WIN32
+    lw_frame_sample(false, now, draw_ns, present_ns);
+#endif
     if ((game.operation_flags & GOF_Paused) != 0)
         lw.void_window = true; /* (a paused game plays no turns: its stretch isn't slow. A thin client's turns stop
                                   without one of them seeing the pause: 2026-12-09, the Game Menu's pause gave
@@ -366,10 +409,15 @@ static struct {
     int state;
 } lwm;
 
-void lag_watch_menu_frame(int64_t frame_ns, int64_t draw_ns, int64_t present_ns, int state, int fixed_rate)
+void lag_watch_menu_frame(int64_t start_ns, int64_t draw_ns, int64_t present_ns, int state, int fixed_rate)
 {
     const int64_t now = get_time_tick_ns();
-    if ((lwm.start == 0) || (state != lwm.state) || (frame_ns > 10000 * NS_PER_MS))
+    /* The draw and handoff belong to this iteration, not the preceding one. */
+    const int64_t frame_ns = now - start_ns;
+#ifdef _WIN32
+    lw_frame_sample(true, now, draw_ns, present_ns);
+#endif
+    if ((lwm.start == 0) || (state != lwm.state) || (frame_ns < 0) || (frame_ns > 10000 * NS_PER_MS))
     {
         /* (a new stretch with each menu, and after a long wait: a level's loading, a window away) */
         const int64_t last_line = lwm.last_line;
@@ -411,9 +459,10 @@ void lag_watch_menu_frame(int64_t frame_ns, int64_t draw_ns, int64_t present_ns,
     {
         char bg[200] = "";
         if (st.pictures > 0)
-            snprintf(bg, sizeof(bg), "; the live background: %.0f pictures a second, %.1f ms each to take in (most %.0f), its drawing %.1f ms a frame",
+            snprintf(bg, sizeof(bg), "; the live background: %.0f pictures a second, %.1f ms each to take in (most %.0f), its drawing %.1f ms a frame, %ld holds, %ld skipped, max gap %.1f ms",
                 (double)st.pictures / seconds, (double)st.take_ns / st.pictures / NS_PER_MS, (double)st.take_max / NS_PER_MS,
-                (lwm.frames > 0) ? (double)st.draw_ns / lwm.frames / NS_PER_MS : 0.0);
+                (lwm.frames > 0) ? (double)st.draw_ns / lwm.frames / NS_PER_MS : 0.0,
+                st.repeated, st.skipped, (double)st.gap_max / NS_PER_MS);
         SYNCLOG("Menu lag: %.0f frames a second over %.0f s (menu %d): a frame %.1f ms on average (most %.0f), drawing %.1f ms "
             "(most %.0f), handing over %.1f ms (most %.0f), the rest %.1f ms; %ld slow frames%s", fps, seconds, lwm.state,
             (double)lwm.frame_sum / lwm.frames / NS_PER_MS, (double)lwm.frame_max / NS_PER_MS,

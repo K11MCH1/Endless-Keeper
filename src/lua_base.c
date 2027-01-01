@@ -148,66 +148,54 @@ int setLuaPath( lua_State* L)
     lua_getglobal(L, "package");
     lua_getfield(L, -1, "path"); // get field "path" from table at top of stack (-1)
     const char *cur_path = lua_tostring(L, -1); // grab path string from top of stack
-    char new_path[PATH_LENGTH];
-    snprintf(new_path, sizeof(new_path), "%s;%s;%s;%s", levelpath,campaignpath,fx_data_path,cur_path);
-    lua_pop(L, 1); // get rid of the string on the stack we just pushed on line 5
-    lua_pushstring(L, new_path); // push the new one
-    lua_setfield(L, -2, "path"); // set the field "path" in table at -2 with value at top of stack
-    lua_pop(L, 1); // get rid of package table from top of stack
+    lua_pushfstring(L, "%s;%s;%s;%s", levelpath, campaignpath, fx_data_path, cur_path ? cur_path : "");
+    lua_setfield(L, -3, "path");
+    lua_pop(L, 2); // previous path and package table
     return 0; // all done!
 }
 
 
-// Function to execute a piece of Lua code, and on failure, print the error message to the console
-TbBool execute_lua_code_from_console(const char* code)
+// These entry points load scripts for their side effects. Leave no return
+// values on success, and only the single error object for the caller on failure.
+static int run_lua_chunk(lua_State *L, int load_status)
+{
+    if (load_status != LUA_OK)
+        return load_status;
+    return lua_pcall(L, 0, 0, 0);
+}
+
+static TbBool execute_lua_code(const char *code, TbBool console)
 {
     if (Lvl_script == NULL) {
         ERRORLOG("Lua state is not initialized");
         return false;
     }
-
     if (code == NULL) {
-        message_add(MsgType_Blank, 0, world_text("no Lua code provided"));
+        if (console)
+            message_add(MsgType_Blank, 0, world_text("no Lua code provided"));
         return false;
     }
-
-    int result = luaL_dostring(Lvl_script, code);
-    if (result != LUA_OK) {
+    if (run_lua_chunk(Lvl_script, luaL_loadstring(Lvl_script, code)) != LUA_OK) {
         const char *message = lua_tostring(Lvl_script, -1);
         ERRORLOG("Failed to execute Lua code: %s", message ? message : "Unknown error");
-
-        // Pass the error message to message_add
-        message_add(MsgType_Blank, 0, world_text("lua error, see log"));
-
-        lua_pop(Lvl_script, 2); // Remove error message and traceback
+        lua_pop(Lvl_script, 1);
+        if (console)
+            message_add(MsgType_Blank, 0, world_text("lua error, see log"));
         return false;
     }
-
     return true;
+}
+
+TbBool execute_lua_code_from_console(const char* code)
+{
+    return execute_lua_code(code, true);
 }
 
 TbBool execute_lua_code_from_script(const char* code)
 {
-    if (Lvl_script == NULL) {
-        ERRORLOG("Lua state is not initialized");
-        return false;
-    }
-
-    if (code == NULL) {
-        return false;
-    }
-
-    int result = luaL_dostring(Lvl_script, code);
-    if (result != LUA_OK) {
-        const char *message = lua_tostring(Lvl_script, -1);
-        ERRORLOG("Failed to execute Lua code: %s", message ? message : "Unknown error");
-
-        lua_pop(Lvl_script, 2); // Remove error message and traceback
-        return false;
-    }
-
-    return true;
+    return execute_lua_code(code, false);
 }
+
 void lua_set_random_seed(unsigned int seed)
 {
     if (Lvl_script == NULL) {
@@ -256,7 +244,7 @@ static TbBool open_lua_script_for_mod(lua_State* L, LevelNumber lvnum, const str
         fname = prepare_file_fmtpath_mod(mod_dir, FGrp_FxData, "lua/init.lua");
         if (LbFileExists(fname))
         {
-            if (CheckLua(L, luaL_dofile(L, fname), "mod_fxdata_lua_file"))
+            if (CheckLua(L, run_lua_chunk(L, luaL_loadfile(L, fname)), "mod_fxdata_lua_file"))
             {
                 result = true;
             }
@@ -272,7 +260,7 @@ static TbBool open_lua_script_for_mod(lua_State* L, LevelNumber lvnum, const str
         fname = prepare_file_fmtpath_mod(mod_dir, FGrp_CmpgConfig, "lua/init.lua");
         if (LbFileExists(fname))
         {
-            if (CheckLua(L, luaL_dofile(L, fname), "mod_campaign_lua_file"))
+            if (CheckLua(L, run_lua_chunk(L, luaL_loadfile(L, fname)), "mod_campaign_lua_file"))
             {
                 result = true;
             }
@@ -289,7 +277,7 @@ static TbBool open_lua_script_for_mod(lua_State* L, LevelNumber lvnum, const str
         fname = prepare_file_fmtpath_mod(mod_dir, fgroup, "map%05lu.lua", (unsigned long)lvnum);
         if (LbFileExists(fname))
         {
-            if(CheckLua(L, luaL_dofile(L, fname), "mod_level_script_loading"))
+            if(CheckLua(L, run_lua_chunk(L, luaL_loadfile(L, fname)), "mod_level_script_loading"))
             {
                 result = true;
             }
@@ -363,7 +351,7 @@ static void disable_lua_file_io(lua_State *L)
 {
     if (!replay.load_enable)
         return;
-    CheckLua(L, luaL_dostring(L, replay_file_io_stubs), "replay_file_io_stubs");
+    CheckLua(L, run_lua_chunk(L, luaL_loadstring(L, replay_file_io_stubs)), "replay_file_io_stubs");
 }
 
 
@@ -420,7 +408,7 @@ TbBool open_lua_script(LevelNumber lvnum)
         close_lua_script();
         return false;
     }
-    if (!CheckLua(Lvl_script, luaL_dofile(Lvl_script, fname), "global_lua_file")) {
+    if (!CheckLua(Lvl_script, run_lua_chunk(Lvl_script, luaL_loadfile(Lvl_script, fname)), "global_lua_file")) {
         ERRORLOG("failed to load global lua script");
         close_lua_script();
         return false;
@@ -429,7 +417,7 @@ TbBool open_lua_script(LevelNumber lvnum)
     fname = prepare_file_fmtpath(FGrp_CmpgConfig, "lua/init.lua");
     if (LbFileExists(fname))
     {
-        if (!CheckLua(Lvl_script, luaL_dofile(Lvl_script, fname), "campaign_lua_file"))
+        if (!CheckLua(Lvl_script, run_lua_chunk(Lvl_script, luaL_loadfile(Lvl_script, fname)), "campaign_lua_file"))
         {
             ERRORLOG("failed to load campaign lua script");
         }
@@ -439,7 +427,7 @@ TbBool open_lua_script(LevelNumber lvnum)
     fname = prepare_file_fmtpath(fgroup, "map%05lu.lua", (unsigned long)lvnum);
     // Load and parse the Lua File
     if (LbFileExists(fname)) {
-        if (!CheckLua(Lvl_script, luaL_dofile(Lvl_script, fname), "level_script_loading")) {
+        if (!CheckLua(Lvl_script, run_lua_chunk(Lvl_script, luaL_loadfile(Lvl_script, fname)), "level_script_loading")) {
             ERRORLOG("failed to load level lua script");
         }
     }

@@ -1219,6 +1219,34 @@ static TbBool faststartup_saved_packet_game(void)
     return true;
 }
 
+static TbBool load_frontend_lists(void)
+{
+    /* Both background hosts request the same map pack. Keep the normal
+       map-pack validation and fall back to the full catalogue on failure. */
+    if (world_attract_active() && (start_params.operation_flags & GOF_SingleLevel) &&
+        strcmp(start_params.selected_campaign, "levels/endless") == 0 &&
+        init_campaigns_list_entries(&mappacks_list, 1) &&
+        load_campaign_to_list("endless.cfg", &mappacks_list, FGrp_VarLevels))
+        return true;
+
+    // Make sure campaigns are loaded
+    if (!load_campaigns_list(&campaigns_list ,FGrp_Campgn ,"campaigns","campgn_order.txt"))
+    {
+      ERRORLOG("No valid campaign files found");
+      return false;
+    }
+    // Make sure mappacks are loaded
+    if (!load_campaigns_list(&mappacks_list,FGrp_VarLevels,"mappacks","mappck_order.txt"))
+    {
+      WARNMSG("No valid mappack files found");
+    }
+    if (!load_campaigns_list(&mp_mappacks_list,FGrp_MpLevels,"multiplayer mappacks","mp_mappck_order.txt"))
+    {
+      WARNMSG("No valid multiplayer mappack files found");
+    }
+    return true;
+}
+
 static TbBool wait_at_frontend(void)
 {
     static char failed_load_campaign[DISKPATH_SIZE];
@@ -1238,21 +1266,10 @@ static TbBool wait_at_frontend(void)
       replay.load_enable = 0;
     }
     game.save_game_slot = -1;
-    // Make sure campaigns are loaded
-    if (!load_campaigns_list(&campaigns_list ,FGrp_Campgn ,"campaigns","campgn_order.txt"))
+    if (!load_frontend_lists())
     {
-      ERRORLOG("No valid campaign files found");
-      exit_keeper = 1;
-      return true;
-    }
-    // Make sure mappacks are loaded
-    if (!load_campaigns_list(&mappacks_list,FGrp_VarLevels,"mappacks","mappck_order.txt"))
-    {
-      WARNMSG("No valid mappack files found");
-    }
-    if (!load_campaigns_list(&mp_mappacks_list,FGrp_MpLevels,"multiplayer mappacks","mp_mappck_order.txt"))
-    {
-      WARNMSG("No valid multiplayer mappack files found");
+        exit_keeper = 1;
+        return true;
     }
     //Set level number and campaign (for single level mode: GOF_SingleLevel)
     if ((start_params.operation_flags & GOF_SingleLevel) != 0)
@@ -1280,8 +1297,9 @@ static TbBool wait_at_frontend(void)
     {
         set_selected_level_number(first_singleplayer_level());
     }
-    // Init load/save catalogue
-    SaveManager_InitialiseSlots();
+    // A background process never opens the load/save catalogue.
+    if (!world_attract_active())
+        SaveManager_InitialiseSlots();
 
     #ifdef FUNCTESTING
     if(flag_is_set(start_params.functest_flags, FTF_Enabled)) //override for functional tests
@@ -1364,6 +1382,7 @@ static TbBool wait_at_frontend(void)
         }
     }
     frontend_set_state(startup_state);
+    front_main_prepare_title(); /* scale the title under the curtain, before the first interactive frame */
 
     // Once the Mouse Sprite initialization is complete, the sprite's position needs to be reset because it defaults to (0, 0).
     // Note that we cannot use LbMoveGameCursorToHostCursor for this, because the buffer position may remain unchanged.
@@ -1380,7 +1399,6 @@ static TbBool wait_at_frontend(void)
     // TODO move to separate function
     // Begin the frontend loop
     long fe_last_loop_time = LbTimerClock();
-    int64_t fe_frame_t0 = 0; /* (the menu lag line: lag_watch_menu_frame) */
     if (dm_room.active) dm_leave();
     world_loading_stop("back in the menus"); /* (endless: a world's loading screen never outlives its start) */
     do
@@ -1453,9 +1471,7 @@ static TbBool wait_at_frontend(void)
       fe_last_loop_time = LbTimerClock();
 
       api_update_server();
-      if (fe_frame_t0 != 0)
-        lag_watch_menu_frame(fe_now - fe_frame_t0, fe_draw_ns, fe_present_ns, (int)frontend_menu_state, !fe_free_rate);
-      fe_frame_t0 = fe_now;
+      lag_watch_menu_frame(fe_now, fe_draw_ns, fe_present_ns, (int)frontend_menu_state, !fe_free_rate);
 
     } while (!finish_menu);
     front_scenery_stop(); /* endless: the main menu's live background ends with the menus (front_scenery.c) */

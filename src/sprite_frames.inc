@@ -4,7 +4,9 @@
 #define FR_LIMIT (64u << 20)
 struct FrameJob {
     const char *name;
+    const uint8_t *conversion;
     unz64_file_pos pos;
+    const struct FrameJob *repeat;
     unsigned char *pixels;
     uint32_t len;
     uint16_t w, h;
@@ -16,23 +18,99 @@ static struct {
     char file[1024];
     uint64_t key;
     SDL_AtomicInt cursor, used;
-    TbBool loaded;
+    TbBool loaded, night, silver;
 } frames;
 
 static uint64_t frame_source_key(const char *path)
 {
-    FILE *fp = fopen(path, "rb");
-    if (!fp) return 0;
-    XXH64_state_t state;
-    XXH64_reset(&state, 1); /* change when the RLE or quantization changes */
-    XXH64_update(&state, rgb_to_pal_table, MAX_COLOR_VALUE * MAX_COLOR_VALUE * MAX_COLOR_VALUE);
-    unsigned char buf[16384];
-    size_t n;
-    while ((n = fread(buf, 1, sizeof(buf), fp)) != 0)
-        XXH64_update(&state, buf, n);
-    uint64_t key = ferror(fp) ? 0 : XXH64_digest(&state);
-    fclose(fp);
+    const uint64_t zip = sc_archive_digest(path);
+    if (!zip) return 0;
+    const size_t size = MAX_COLOR_VALUE * MAX_COLOR_VALUE * MAX_COLOR_VALUE;
+    uint64_t key = XXH64(rgb_to_pal_table, size, zip);
+    if (frames.night) key = XXH64(night_conversion(), size, key);
+    if (frames.silver) key = XXH64(silver_conversion(), size, key);
     return key;
+}
+
+/* A different map or mod order requires rebuilding the sprite tables, but
+ * unchanged ZIPs can pass their pixels directly to their new sprite IDs.
+ * Only the currently displayed set owns pixels between loads. At a reload
+ * retain at most FR_LIMIT bytes and free unmatched batches before returning. */
+struct FrameBatch {
+    struct FrameBatch *next;
+    uint64_t key;
+    int first, n;
+    struct {
+        unsigned char *pixels;
+        uint32_t len;
+        uint16_t w, h;
+    } item[];
+};
+static struct FrameBatch *current_batches, *retired_batches;
+static uint32_t retained_bytes;
+
+static void frames_remember(void)
+{
+    const char *cache = getenv("KFX_SPRITE_CACHE");
+    if (!frames.n || frames.next != frames.n || (cache && !strcmp(cache, "0"))) return;
+    uint32_t bytes = 0;
+    for (int i = 0; i < frames.n; ++i) {
+        if (frames.jobs[i].len > FR_LIMIT - retained_bytes - bytes) return;
+        bytes += frames.jobs[i].len;
+    }
+    struct FrameBatch *batch = malloc(sizeof(*batch) + frames.n * sizeof(batch->item[0]));
+    if (!batch) return;
+    batch->first = next_free_sprite - frames.n;
+    batch->n = frames.n;
+    batch->key = frames.key;
+    for (int i = 0; i < frames.n; ++i) {
+        batch->item[i].len = frames.jobs[i].len;
+        batch->item[i].w = frames.jobs[i].w;
+        batch->item[i].h = frames.jobs[i].h;
+    }
+    batch->next = current_batches;
+    current_batches = batch;
+    retained_bytes += bytes;
+}
+
+static void frames_retire(void)
+{
+    retired_batches = current_batches;
+    current_batches = NULL;
+    retained_bytes = 0;
+    for (struct FrameBatch *b = retired_batches; b; b = b->next) {
+        for (int i = 0; i < b->n; ++i) {
+            b->item[i].pixels = keepersprite_add[b->first + i];
+            keepersprite_add[b->first + i] = NULL;
+        }
+    }
+}
+
+static void frames_release_retired(void)
+{
+    while (retired_batches) {
+        struct FrameBatch *b = retired_batches;
+        retired_batches = b->next;
+        for (int i = 0; i < b->n; ++i) free(b->item[i].pixels);
+        free(b);
+    }
+}
+
+static TbBool frames_reuse(void)
+{
+    for (struct FrameBatch *b = retired_batches; b; b = b->next) {
+        if (b->key != frames.key || b->n != frames.n || !b->item[0].pixels) continue;
+        for (int i = 0; i < b->n; ++i) {
+            struct FrameJob *j = &frames.jobs[i];
+            j->pixels = b->item[i].pixels;
+            j->len = b->item[i].len;
+            j->w = b->item[i].w;
+            j->h = b->item[i].h;
+            b->item[i].pixels = NULL;
+        }
+        return true;
+    }
+    return false;
 }
 
 /* Never expose a corrupt row, invalid width or unterminated sprite to the renderer. */
@@ -107,7 +185,7 @@ static void frame_decode(unzFile zip, struct FrameJob *j, unsigned char *rgba)
             pic.SHeight = j->h = hdr.height;
             pic.Data = malloc((2u * j->w + 1) * j->h);
             if (pic.Data) {
-                j->len = compress_raw(&pic, rgba, 0, 0, j->w, j->h, rgb_to_pal_table);
+                j->len = compress_raw(&pic, rgba, 0, 0, j->w, j->h, j->conversion);
                 j->pixels = realloc(pic.Data, j->len);
                 if (!j->pixels) j->pixels = pic.Data;
             }
@@ -120,16 +198,23 @@ static void frame_decode(unzFile zip, struct FrameJob *j, unsigned char *rgba)
     }
 }
 
-static int SDLCALL frame_worker(void *unused)
+/* One reader per active range. The atomic cursor distributes the more
+ * expensive frames dynamically. Returning late workers need no ZIP handle. */
+static void frame_worker(uint32_t start, uint32_t end, uint32_t thread, void *args)
 {
-    (void)unused;
-    unzFile zip = unzOpen(frames.path);
-    if (!zip) return 0;
+    (void)start;
+    (void)end;
+    (void)thread;
+    (void)args;
+    if (SDL_GetAtomicInt(&frames.cursor) >= frames.n) return;
+    unzFile zip = fastUnzOpen(frames.path);
+    if (!zip) return;
     unsigned char *rgba = malloc(256 * 256 * 4);
     if (rgba) {
         int i;
         while ((i = SDL_AddAtomicInt(&frames.cursor, 1)) < frames.n) {
             struct FrameJob *j = &frames.jobs[i];
+            if (j->repeat) continue;
             frame_decode(zip, j, rgba);
             if (!j->pixels || (unsigned)SDL_AddAtomicInt(&frames.used, (int)j->len) + j->len > FR_LIMIT) {
                 free(j->pixels);
@@ -140,7 +225,6 @@ static int SDLCALL frame_worker(void *unused)
         free(rgba);
     }
     unzClose(zip);
-    return 0;
 }
 
 static void frames_end(void)
@@ -157,9 +241,16 @@ static TbBool frames_list(VALUE *root)
     int cap = 0;
     for (int i = 0; i < value_array_size(root); i++) {
         VALUE *node = value_array_get(root, i);
-        /* The regular loader applies per-animation colours before packing. */
-        if (value_bool(value_dict_get(node, "night_ramp")) > 0 ||
-            value_bool(value_dict_get(node, "silver_ramp")) > 0) return false;
+        /* Resolve read-only palette data before starting any worker. */
+        const uint8_t *conversion = rgb_to_pal_table;
+        if (value_bool(value_dict_get(node, "night_ramp")) > 0) {
+            conversion = night_conversion();
+            frames.night = true;
+        } else if (value_bool(value_dict_get(node, "silver_ramp")) > 0) {
+            conversion = silver_conversion();
+            frames.silver = true;
+        }
+        if (!conversion) return false;
         if (value_type(value_dict_get(node, "blender_scene")) == VALUE_STRING) return false;
         int views = value_bool(value_dict_get(node, "rotatable")) > 0 ? 5 : 1;
         for (int fp = 0; fp < 2; fp++) {
@@ -178,6 +269,7 @@ static TbBool frames_list(VALUE *root)
                     struct FrameJob *j = &frames.jobs[frames.n++];
                     memset(j, 0, sizeof(*j));
                     j->name = name;
+                    j->conversion = conversion;
                 }
             }
         }
@@ -185,18 +277,72 @@ static TbBool frames_list(VALUE *root)
     return frames.n > 0 && frames.n <= KEEPERSPRITE_ADD_NUM - next_free_sprite;
 }
 
-static void frames_begin(const char *path, unzFile zip, VALUE *root)
+/* Some animations repeat a frame across views. Never merge two palette
+   conversions. A hash collision only loses a reuse opportunity. The list
+   no longer grows after this point, so the pointers survive the workers. */
+static TbBool frames_locate(void)
+{
+    uint16_t by_entry[4096] = {0};
+    for (int i = 0; i < frames.n; ++i) {
+        struct FrameJob *j = &frames.jobs[i];
+        if (fastUnzGetFilePos(j->name, &j->pos) != UNZ_OK) return false;
+        uint16_t *slot = &by_entry[j->pos.num_of_file % 4096];
+        if (*slot) {
+            const struct FrameJob *src = &frames.jobs[*slot - 1];
+            if (src->pos.num_of_file == j->pos.num_of_file &&
+                src->pos.pos_in_zip_directory == j->pos.pos_in_zip_directory &&
+                src->conversion == j->conversion) {
+                j->repeat = src;
+                continue;
+            }
+        }
+        *slot = (uint16_t)(i + 1);
+    }
+    return true;
+}
+
+/* Each sprite keeps its own allocation. Check the same byte limit for copies
+   as for decoded frames, and abandon the whole batch on any failure. */
+static TbBool frames_finish(void)
+{
+    uint32_t used = (uint32_t)SDL_GetAtomicInt(&frames.used);
+    for (int i = 0; i < frames.n; ++i) {
+        struct FrameJob *j = &frames.jobs[i];
+        const struct FrameJob *src = j->repeat;
+        if (src) {
+            if (!src->pixels || used > FR_LIMIT || src->len > FR_LIMIT - used) return false;
+            j->pixels = malloc(src->len);
+            if (!j->pixels) return false;
+            memcpy(j->pixels, src->pixels, src->len);
+            j->w = src->w;
+            j->h = src->h;
+            j->len = src->len;
+            used += src->len;
+        } else if (!j->pixels) return false;
+    }
+    return true;
+}
+
+static void frames_begin(const char *path, VALUE *root)
 {
     const char *dir = getenv("KFX_FRAME_DIR");
     const char *enabled = getenv("KFX_FRAME_CACHE");
-    if (!dir || !*dir || (enabled && atoi(enabled) == 0)) return;
-    if (!frames_list(root)) { frames_end(); return; }
+    if (enabled && atoi(enabled) == 0) return;
     load_rgb_to_pal_table();
+    if (!rgb_to_pal_table || !frames_list(root)) { frames_end(); return; }
     frames.path = path;
-    if (!rgb_to_pal_table || !(frames.key = frame_source_key(path))) { frames_end(); return; }
-    int n = snprintf(frames.file, sizeof(frames.file), "%s/%016llx.ekf", dir, (unsigned long long)frames.key);
-    if (n < 0 || (size_t)n >= sizeof(frames.file)) { frames_end(); return; }
-    FILE *f = fopen(frames.file, "rb");
+    if (!(frames.key = frame_source_key(path))) { frames_end(); return; }
+    if (frames_reuse()) {
+        if (getenv("KFX_SPRITE_TIMING"))
+            JUSTLOG("Frame cache: reused %d frames %s", frames.n, path);
+        return;
+    }
+    /* Disk caching stays opt-in. The worker path needs no writable files. */
+    if (dir && *dir) {
+        int n = snprintf(frames.file, sizeof(frames.file), "%s/%016llx.ekf", dir, (unsigned long long)frames.key);
+        if (n < 0 || (size_t)n >= sizeof(frames.file)) frames.file[0] = 0;
+    }
+    FILE *f = frames.file[0] ? fopen(frames.file, "rb") : NULL;
     if (f) {
         frames.loaded = frame_io(f, false);
         fclose(f);
@@ -208,28 +354,23 @@ static void frames_begin(const char *path, unzFile zip, VALUE *root)
         }
     }
     if (!frames.loaded) {
-        for (int i = 0; i < frames.n; i++) {
-            struct FrameJob *j = &frames.jobs[i];
-            if (fastUnzLocateFile(zip, j->name, 0) || unzGetFilePos64(zip, &j->pos) != UNZ_OK) {
-                frames_end();
-                return;
-            }
-        }
+        if (!frames_locate()) { frames_end(); return; }
         const char *count = getenv("KFX_FRAME_WORKERS");
-        int jobs = count ? atoi(count) : 2;
-        if (jobs > 4) jobs = 4;
+        int jobs = count ? atoi(count) : SDL_GetNumLogicalCPUCores();
+        /* Reuse the game workers across archives. All readers finish before
+           the main thread publishes pixels, closes the ZIP or changes palette. */
+        if (jobs > 8) jobs = 8;
+        if (jobs > 4 && frames.n < 512) jobs = 4;
         if (frames.n < 64) jobs = 1;
-        SDL_Thread *threads[3] = {NULL};
         SDL_SetAtomicInt(&frames.cursor, 0);
         SDL_SetAtomicInt(&frames.used, 0);
-        for (int t = 1; t < jobs; t++) threads[t-1] = SDL_CreateThread(frame_worker, "png", NULL);
-        frame_worker(NULL);
-        for (int t = 1; t < jobs; t++) if (threads[t-1]) SDL_WaitThread(threads[t-1], NULL);
-        for (int i = 0; i < frames.n; i++) {
-            if (!frames.jobs[i].pixels) { frames_end(); return; }
-        }
+        if (jobs > 1 && SDL_IsMainThread())
+            kfx_parallel_for(jobs, 1, frame_worker, NULL);
+        else
+            frame_worker(0, 1, 0, NULL);
+        if (!frames_finish()) { frames_end(); return; }
         /* A partial file cannot pass the length, row and end checksum tests. */
-        f = fopen(frames.file, "wb");
+        f = frames.file[0] ? fopen(frames.file, "wb") : NULL;
         if (f) { frame_io(f, true); fclose(f); }
     }
     if (getenv("KFX_SPRITE_TIMING"))
