@@ -207,6 +207,7 @@ struct LevelInformation *new_level_info_entry(struct GameCampaign *campgn, Level
 // Support for lists of campaigns
 TbBool init_campaigns_list_entries(struct CampaignsList *clist, long num_entries);
 TbBool grow_campaigns_list_entries(struct CampaignsList *clist, long add_entries);
+TbBool load_campaign_to_list(const char *cmpgn_fname, struct CampaignsList *clist, short fgroup);
 TbBool load_campaigns_list(struct CampaignsList *clist, short fgroup, const char* list_name, const char* order_fname);
 TbBool change_campaign(uint8_t pack, const char *cmpgn_fname);
 TbBool is_campaign_loaded(void);

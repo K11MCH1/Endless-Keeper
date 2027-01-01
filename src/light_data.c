@@ -1658,6 +1658,39 @@ static void light_stat_light_map_clear_area(MapSubtlCoord start_stl_x, MapSubtlC
     if (end_stl_x < start_stl_x)
         return;
     const unsigned short ambient = game.lish.global_ambient_light << 8;
+    /* Each loaded page owns contiguous map and light rows. A missing page
+       has no light cells to update. Carry the left column across seams. */
+    if (world_paged && start_stl_x >= 0 && start_stl_y >= 0)
+    {
+        for (MapSubtlCoord y = start_stl_y; y <= end_stl_y; ++y)
+        {
+            const MapSubtlCoord above = max(y - 1, 0);
+            const MapSubtlCoord left = max(start_stl_x - 1, 0);
+            TbBool prev = !column_invalid(get_map_column(get_map_block_at(left, y)))
+                       && !column_invalid(get_map_column(get_map_block_at(left, above)));
+            for (MapSubtlCoord x = start_stl_x; x <= end_stl_x; )
+            {
+                const int len = min(WP_CHUNK_STL - x % WP_CHUNK_STL, end_stl_x - x + 1);
+                struct WorldPage *page = wp_page_of_subtile(x, y);
+                if (!page) {
+                    prev = false;
+                    x += len;
+                    continue;
+                }
+                const struct WorldPage *top = wp_page_of_subtile(x, above);
+                const int base = wp_stl_index(x, y), upper = wp_stl_index(x, above);
+                for (int i = 0; i < len; ++i)
+                {
+                    const TbBool here = top && page->map[base+i].col_idx > 0 && page->map[base+i].col_idx < COLUMNS_COUNT &&
+                        top->map[upper+i].col_idx > 0 && top->map[upper+i].col_idx < COLUMNS_COUNT;
+                    page->stat_light[base+i] = (prev && here) ? ambient : 0;
+                    prev = here;
+                }
+                x += len;
+            }
+        }
+        return;
+    }
     for (MapSubtlCoord y = start_stl_y; y <= end_stl_y; ++y)
     {
         const MapSubtlCoord above = max(y - 1, 0);

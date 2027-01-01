@@ -444,11 +444,12 @@ static void dm_paint_pixels(struct UiCanvas *c, float x, float y, float side, in
     for (int row = 0; row < slabs; ++row) {
         const uint8_t *line = pixels+row*slabs;
         const int top = roundf(y+row*unit), bottom = roundf(y+(row+1)*unit);
+        if (top >= bottom || (c && (bottom <= c->clip_y0 || top >= c->clip_y1))) continue;
         for (int i = 0, j; i < slabs; i = j) {
             const uint8_t col = line[i];
             for (j = i+1; j < slabs && line[j] == col; ++j) {}
             const int left = roundf(x+i*unit), right = roundf(x+j*unit);
-            if (left >= right || top >= bottom) continue;
+            if (left >= right || (c && (right <= c->clip_x0 || left >= c->clip_x1))) continue;
             if (!rgba[col]) {
                 const uint8_t *rgb = palette ? palette[col] : engine_palette+3*col;
                 const int range = palette ? 255 : 63;

@@ -20,7 +20,7 @@ The Query panel uses the lobby colour and shade for each keeper's room and face 
 
 Cheats are disabled in all Deathmatches, including private games against AI. Neither a host preference nor a server role can enable them. F9 cannot reveal the map. Show Resources and Portals still controls those tiles for all players.
 
-The preview uses the Full Map terrain colours and shows the opening layout before fog and moving units. Neutral portals stay on one colour of their usual cycle. Turning off **Show Resources and Portals** hides those features in the preview too. Changing a start or adding a keeper redraws the projected bases without reserving any unclaimed rings.
+The preview uses the Full Map terrain colours and shows the opening layout before fog and moving units. Neutral portals stay on one colour of their usual cycle. Turning off **Show Resources and Portals** hides those features in both the lobby preview and the Custom map thumbnails. Changing a start or adding a keeper redraws the projected bases without reserving any unclaimed rings.
 
 Click a ring on the preview to claim that Dungeon Heart. The number inside the ring indicates claim order. Click it again to release it. After claiming their own Heart, the host can tap free rings to assign AI starts in displayed list order. A host can also release an AI claim by clicking its ring. Unclaimed starts are assigned at launch, favouring positions far from other occupied Hearts.
 
@@ -88,7 +88,7 @@ In ordinary lobbies and worlds on compatible versions, the game shares a circula
 
 **Overview** compares the two modes. Each mode has its own **Stats** and **History**. Choose a history row to see that dungeon's progress or the match scoreboard. **Achievements** shows four milestones for each mode.
 
-Deathmatch filters apply to both the statistics and the history. PvP means at least one human opponent. A game with a human teammate against bots counts as AI. You can also filter by teams or free for all, and by Classic or Endless rules. Only completed matches count towards win rate, streaks, duration and combat totals. The final host report decides team results even when you lost your Heart earlier. A match without that report stays **Unresolved**. The profile tracks forfeits and disconnects reported for your seat separately.
+Deathmatch filters apply to both the statistics and the history. PvP means at least one human opponent. A game with a human teammate against bots counts as AI. You can also filter by teams or free for all, and by Classic or Endless rules. Only completed matches count towards win rate, streaks, duration and combat totals. The final host report decides team results even when you lost your Heart earlier. When the last human falls with multiple teams still in play, surviving teams draw and eliminated teams keep their losses. A match without that report stays **Unresolved**. The profile tracks forfeits and disconnects reported for your seat separately.
 
 In Endless, resuming a world updates your existing record. Loading an older save keeps the highest counters already recorded for that dungeon. Creating another world with the same seed starts a fresh record.
 

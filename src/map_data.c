@@ -19,6 +19,7 @@
 #include "pre_inc.h"
 #include "observer.h"
 #include "map_data.h"
+#include <stdlib.h>
 #include "globals.h"
 #include "map_columns.h"
 #include "bflib_math.h"
@@ -385,6 +386,31 @@ PlayerBitFlags get_player_vision_mask(PlayerNumber plyr_idx)
         }
     }
     return players;
+}
+
+/* The mask needs a player loop including alliances and Social friends.
+   Resolve it once for a synchronous walk, as in the terrain renderer. */
+const PlayerBitFlags *map_scan_vision(PlayerNumber plyr_idx, PlayerBitFlags *storage)
+{
+    if (!world_paged || local_observer_rendering || world_debug_fog_off || (unsigned)plyr_idx >= PLAYERS_COUNT)
+        return NULL;
+    *storage = get_player_vision_mask(plyr_idx);
+    return storage;
+}
+
+TbBool map_block_revealed_in_scan(const struct Map *mapblk, PlayerNumber plyr_idx, const PlayerBitFlags *vision)
+{
+    if (!vision)
+        return map_block_revealed(mapblk,plyr_idx);
+    const TbBool seen = map_block_revealed_to_players(mapblk,*vision);
+    static int check = -1;
+    if (check < 0)
+        check = getenv("KFX_PERF_CHECK") != NULL;
+    if (check && !!seen != !!map_block_revealed(mapblk,plyr_idx)) {
+        ERRORLOG("Vision mismatch during map scan for player %d",(int)plyr_idx);
+        check = 0;
+    }
+    return seen;
 }
 
 TbBool map_block_revealed(const struct Map *mapblk, PlayerNumber plyr_idx)

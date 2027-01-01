@@ -45,6 +45,7 @@ enum WorkshopCratesManageFlags {
     WrkCrtF_Default = 0,
     WrkCrtF_NoOffmap = 0x01,
     WrkCrtF_NoStored = 0x02,
+    WrkCrtF_Pickup = 0x04, /* a carrier takes a box, no separate stock deduction */
 };
 
 #pragma pack()

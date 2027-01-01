@@ -57,6 +57,8 @@ void config_reads_begin(void);
 void config_reads_end(void);
 long LbFileLengthRnc(const char *fname);
 long LbFileLoadAt(const char *fname, void *buffer);
+/** Reads exactly bytes after unpacking. Rejects a different size before copying. */
+int LbFileLoadExact(const char *fname, void *buffer, unsigned long bytes);
 long LbFileSaveAt(const char *fname, const void *buffer,unsigned long len);
 long UnpackM1(void *buffer, unsigned long bufsize);
 /******************************************************************************/

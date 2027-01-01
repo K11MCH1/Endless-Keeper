@@ -975,8 +975,10 @@ void frontnet_session_setup(void)
         snprintf(net_player_name, sizeof(net_player_name), "%s", net_config_info.net_player_name);
         strcpy(tmp_net_player_name, net_config_info.net_player_name);
     }
-    /* A Deathmatch joins the already prepared Endless world. */
-    if (!dm_room.active) set_default_mp_mappack();
+    /* The Endless server supplies its world, including in single player and
+       Deathmatch. Selecting a legacy map pack here can replace that campaign. */
+    if (!dm_room.active && !matchmaking_endless_session)
+        set_default_mp_mappack();
     net_session_index_active = -1;
     fe_computer_players = 2;
     lbInkey = 0;

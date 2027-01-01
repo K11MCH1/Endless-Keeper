@@ -16,6 +16,7 @@
 #include "world_attract.h"
 
 #include <math.h>
+#include <SDL3/SDL_endian.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
@@ -41,8 +42,11 @@
 #include "creature_states_hero.h"
 #include "dungeon_data.h"
 #include "engine_camera.h"
+#include "engine_render.h"
+#include "engine_textures.h"
 #include "frontend.h"
 #include "game_legacy.h"
+#include "kfx/renderer/RendererManager.h"
 #include "local_camera.h"
 #include "bflib_datetm.h"
 #include "config_keeperfx.h"
@@ -86,6 +90,17 @@ int world_attract_active(void)
 int world_attract_scenery(void)
 {
     return attract_on && scenery_on;
+}
+
+double world_attract_frame_rate(int cap)
+{
+    if (world_attract_scenery() && shared && cap > 0)
+    {
+        const uint32_t rate = shared->scenery_millihz;
+        if (rate >= 30000 && rate <= 90000 && (int)(rate / 1000) == cap)
+            return rate / 1000.0;
+    }
+    return cap;
 }
 
 /* the start's steps: milliseconds since this process began (Windows knows when), for the log line at the first scene */
@@ -244,8 +259,22 @@ void world_attract_frame(const unsigned char *rgba, int width, int height, int b
         return;
     const uint32_t slot = shared->frame & 1;
     unsigned char *dst = pictures + (size_t)slot * shared->capacity;
-    if (bottom_up)
+    if (scenery_on)
     {
+        /* The menu needs opaque RGBA. Do it during the existing readback copy,
+           before publishing the slot. Leave the launcher's alpha untouched. */
+        const uint32_t alpha = SDL_BYTEORDER == SDL_LIL_ENDIAN ? 0xff000000u : 0xffu;
+        for (int y = 0; y < height; y++) {
+            const unsigned char *from = rgba + (size_t)(bottom_up ? height - 1 - y : y) * row;
+            unsigned char *to = dst + (size_t)y * row;
+            for (size_t x = 0; x < row; x += 4) {
+                uint32_t pixel;
+                memcpy(&pixel, from+x, sizeof(pixel));
+                pixel |= alpha;
+                memcpy(to+x, &pixel, sizeof(pixel));
+            }
+        }
+    } else if (bottom_up) {
         for (int y = 0; y < height; y++)
             memcpy(dst + (size_t)y * row, rgba + (size_t)(height - 1 - y) * row, row);
     } else
@@ -621,10 +650,15 @@ static struct {
     int64_t ox, oy;            /* engine slab = world slab + (ox, oy) */
     int axis;                  /* the built dungeon's long way: 0 east-west, 1 north-south */
     struct Scene cur, next;
+    uint32_t pending_sets;
+    TbBool pending_forest;
     TbBool have_next;
     int phase;                 /* 0 waiting for a scene (black), 1 shown, 2 fading out */
     GameTurn shown_from, out_from, next_try;
     int scenes, nature_fails;
+    /* Score the same 40 locations over successive turns of the current shot. */
+    struct Scene nature_best;
+    int nature_tries, nature_score, nature_near, nature_thin, nature_plain, nature_one;
     int dungeon_at;            /* the scene that last showed the keeper's own dungeon (it is always there: not too often) */
     int nature_at;             /* the scene that last showed natural formations (flatter than the dungeons: seldom) */
     int forced;                /* the test's kind, -1 any */
@@ -1006,14 +1040,19 @@ static TbBool sc_pick_nature(struct Scene *sc)
     struct WgWorld *gen = world_generator();
     if ((gen == NULL) || !world_is_chunked())
         return false;
-    struct WgStructRef start, close_by[4];
+    struct WgStructRef start;
     wg_start_ref(gen, &start);
     /* (2026-12-07: the first place that passed was often block tops with a little water in a cleft: now the best of the
      * tries, by its sorts of rich slab and its cave floor; rich places are few, so neither is a must) */
-    struct Scene best = *sc;
-    int best_score = -1, near_built = 0, thin = 0, plain = 0, one_sort = 0;
-    /* (2026-12-07: in some worlds hardly one place in 24 within 340 slabs was rich: farther and more of them) */
-    for (int t = 0; t < 40; t++)
+    if (S.nature_tries == 0)
+    {
+        S.nature_score = -1;
+        S.nature_near = S.nature_thin = S.nature_plain = S.nature_one = 0;
+    }
+    /* One candidate per turn during a glide. The forced test's first scene
+       has no previous picture to animate and can finish in one pass. */
+    const int end = S.phase == 1 ? S.nature_tries + 1 : 40;
+    for (; S.nature_tries < end; ++S.nature_tries)
     {
         const double ang = (double)arand(3600) * 3.14159265358979 / 1800.0, rad = 80.0 + (double)arand(620);
         const double cx = (double)start.heart_x + cos(ang) * rad + 0.5, cy = (double)start.heart_y + sin(ang) * rad + 0.5;
@@ -1023,9 +1062,9 @@ static TbBool sc_pick_nature(struct Scene *sc)
         int64_t x1, y1, x2, y2;
         /* (2026-12-07: no dungeon or fortress in the middle of the view; one at its edge is no harm, its keeper sleeps) */
         sc_box(sc, 0.0, 1.0, SC_LOOK, &x1, &y1, &x2, &y2);
-        if (wg_structures_in(gen, x1 - 4, y1 - 4, x2 + 4, y2 + 4, (1u << WgT_Keeper) | (1u << WgT_Fortress), close_by, 4) > 0)
+        if (wg_has_structure(gen, x1 - 4, y1 - 4, x2 + 4, y2 + 4, (1u << WgT_Keeper) | (1u << WgT_Fortress)))
         {
-            near_built++;
+            S.nature_near++;
             continue;
         }
         int total = 0, rich = 0, floor_n = 0, kinds[WgS_COUNT];
@@ -1063,8 +1102,8 @@ static TbBool sc_pick_nature(struct Scene *sc)
         }
         if (!ok || (rich * 100 < total * 18))
         {
-            thin += ok ? 0 : 1;
-            plain += ok ? 1 : 0;
+            S.nature_thin += ok ? 0 : 1;
+            S.nature_plain += ok ? 1 : 0;
             continue;
         }
         /* more than one kind of rich slab: lava by gold, water by gems */
@@ -1072,10 +1111,10 @@ static TbBool sc_pick_nature(struct Scene *sc)
         int nsorts = 0;
         for (int i = 0; i < (int)(sizeof(sorts) / sizeof(sorts[0])); i++)
             nsorts += (sorts[i] * 100 >= total * 3) ? 1 : 0;
-        one_sort += (nsorts < 2) ? 1 : 0;
+        S.nature_one += (nsorts < 2) ? 1 : 0;
         /* (lava lights itself: the rest is dim away from a dungeon's torches) */
         const int score = nsorts * 100 + floor_n * 200 / max(1, total) + rich * 100 / max(1, total) + ((kinds[WgS_Lava] * 100 >= total * 3) ? 60 : 0);
-        if (score <= best_score)
+        if (score <= S.nature_score)
             continue;
         /* named by what is most of it */
         static const struct { int slab; const char *name; } names[] = {{WgS_Lava, "Lava flows"}, {WgS_Water, "Underground lakes"},
@@ -1089,19 +1128,22 @@ static TbBool sc_pick_nature(struct Scene *sc)
                 name = names[i].name;
             }
         snprintf(sc->caption, sizeof(sc->caption), "%s", name);
-        best = *sc;
-        best_score = score;
+        S.nature_best = *sc;
+        S.nature_score = score;
     }
-    if (best_score < 0)
+    if (S.nature_tries < 40)
+        return false; /* pending, not a failed search */
+    S.nature_tries = 0;
+    if (S.nature_score < 0)
     {
         if (test_on)
             SYNCLOG("Attract: natural formations: of 40 places %d by a dungeon or fortress, %d with a third bare or flooded, %d too plain",
-                near_built, thin, plain);
+                S.nature_near, S.nature_thin, S.nature_plain);
         return false;
     }
     if (test_on)
-        SYNCLOG("Attract: natural formations: the best of the places scored %d (%d had one sort of rich slab)", best_score, one_sort);
-    *sc = best;
+        SYNCLOG("Attract: natural formations: the best of the places scored %d (%d had one sort of rich slab)", S.nature_score, S.nature_one);
+    *sc = S.nature_best;
     return true;
 }
 
@@ -1195,6 +1237,45 @@ static int sc_choose_kind(void)
     return (n > 0) ? options[arand((uint32_t)n)] : SK_Dungeon;
 }
 
+/* Only a confirmed shot can request assets. The loaded corridor is small,
+ * and a discarded candidate must never delay this scene or the next one. */
+static void sc_plan_assets(const struct Scene *sc)
+{
+    _Static_assert(TEXTURE_VARIATIONS_COUNT == 32, "Update the scenery texture bit set");
+    int64_t x1, y1, x2, y2;
+    sc_box(sc, 0.0, 1.0, SC_VIEW, &x1, &y1, &x2, &y2);
+    for (int64_t y = y1; y <= y2; ++y) {
+        for (int64_t x = x1; x <= x2; ++x) {
+            const MapSlabCoord sx = (MapSlabCoord)(x + S.ox), sy = (MapSlabCoord)(y + S.oy);
+            if (slab_coords_invalid(sx, sy)) continue;
+            const SlabCodedCoords slab = get_slab_number(sx, sy);
+            const int set = *slab_ext_ptr(slab) & 31;
+            S.pending_sets |= 1u << set;
+            if (set == 15 && world_gen_version() >= WG_FOREST_VERSION) {
+                /* Dirt caps keep their original biome. Only open paths grow foliage. */
+                S.pending_sets |= 1u << (*slab_ext_initial_ptr(slab) & 31);
+                if (!S.pending_forest && get_slabmap_block(sx, sy)->kind == SlbT_PATH && forest_cover(sx, sy))
+                    S.pending_forest = true;
+            }
+        }
+    }
+    S.pending_sets &= ~1u; /* the current level's own set is always present */
+}
+
+static void sc_stage_assets(void)
+{
+    if (S.pending_sets) {
+        int set = 1;
+        while (!(S.pending_sets & (1u << set))) ++set;
+        S.pending_sets &= ~(1u << set);
+        /* Loading the pixels alone leaves the first draw to build every atlas layer. */
+        if (texture_set_ensure(set))
+            RendererPrepareTileSet(set);
+    } else if (S.pending_forest) {
+        S.pending_forest = engine_prepare_forest_model();
+    }
+}
+
 /** Each turn: the next scene is picked, its ground waited for, revealed and looked at. */
 static void sc_prepare(void)
 {
@@ -1203,9 +1284,11 @@ static void sc_prepare(void)
     {
         if (now < S.next_try)
             return;
-        const int kind = sc_choose_kind();
+        const int kind = S.nature_tries ? SK_Nature : sc_choose_kind();
         if (!sc_pick(&S.next, kind))
         {
+            if (S.nature_tries)
+                return;
             S.next_try = now + 10;
             if ((kind != SK_Nature) || (++S.nature_fails >= 5))
             {
@@ -1216,6 +1299,8 @@ static void sc_prepare(void)
             }
             return;
         }
+        S.pending_sets = 0;
+        S.pending_forest = false;
         S.next.wanted = now;
         S.next.checked = (kind == SK_Dungeon);
         S.have_next = true;
@@ -1223,7 +1308,11 @@ static void sc_prepare(void)
             (long)floor((S.next.y0 + S.next.y1) * 0.5));
         return;
     }
-    if (S.next.checked || ((now % 8) != 0))
+    if (S.next.checked) {
+        sc_stage_assets();
+        return;
+    }
+    if ((now % 8) != 0)
         return;
     if (!sc_ground_loaded(&S.next))
     {
@@ -1255,6 +1344,8 @@ static void sc_prepare(void)
         return;
     }
     S.next.checked = true;
+    if (S.phase != 0)
+        sc_plan_assets(&S.next);
     SYNCLOG("Attract: %s ready, %ld turns after its ground was wanted", sc_kind_name[S.next.kind], (long)(now - S.next.wanted));
 }
 
@@ -1262,7 +1353,7 @@ static void sc_show_next(void)
 {
     S.cur = S.next;
     S.have_next = false;
-    S.next_try = game.play_gameturn + 1;
+    S.next_try = game.play_gameturn + 4; /* let the first picture through before location scouting */
     if (S.cur.kind != SK_Dungeon)
     {
         /* (the keeper's and the fortress's middles are the places noted) */
@@ -1717,7 +1808,12 @@ static void scenery_turn(const struct Thing *heartng)
             S.inited = true;
             read_test();
             S.forced = test_scene;
-            A.rng = (uint32_t)time(NULL) ^ (uint32_t)(heartng->mappos.x.val * 2654435761u);
+            const char *v = getenv("KFX_ATTRACT_TEST");
+            const char *fixed = v ? strstr(v,"time=") : NULL;
+            const uint32_t stamp = fixed ? (uint32_t)strtoul(fixed+5,NULL,10) : (uint32_t)time(NULL);
+            A.rng = stamp ^ (uint32_t)(heartng->mappos.x.val * 2654435761u);
+            if (test_on)
+                SYNCLOG("Attract: scenery time=%u", (unsigned)stamp);
             S.hx = subtile_slab(heartng->mappos.x.stl.num);
             S.hy = subtile_slab(heartng->mappos.y.stl.num);
             int64_t hwx = 0, hwy = 0;
@@ -1737,6 +1833,9 @@ static void scenery_turn(const struct Thing *heartng)
             S.kind_off_until[SK_Dungeon] = (GameTurn)-1;
             WARNLOG("Attract: the keeper's dungeon could not be built (its ground isn't loaded)");
         }
+        /* Discover destinations once, before the first moving picture. */
+        if (S.forced < 0 || S.forced == SK_Keeper || S.forced == SK_Heroes)
+            sc_search();
         S.ready = true;
         world_attract_mark("scene");
         if (((S.forced < 0) || (S.forced == SK_Dungeon)) && sc_pick(&S.next, SK_Dungeon))
@@ -1746,7 +1845,13 @@ static void scenery_turn(const struct Thing *heartng)
             S.have_next = true;
         }
     }
+    const int64_t prepare_at = test_on ? get_time_tick_ns() : 0;
     sc_prepare();
+    if (prepare_at) {
+        const int64_t elapsed = get_time_tick_ns() - prepare_at;
+        if (elapsed >= 2000000)
+            SYNCLOG("Attract: preparing the next scene took %.2f ms (candidate %d)", (double)elapsed / 1e6, S.nature_tries);
+    }
     if ((now % 40) == 0)
         sc_keep_peace();
     if (((now % 40) == 20) && (S.phase == 1))

@@ -117,6 +117,7 @@ struct UmHost {
     uint32_t gen;
     char key[1536];
     unsigned long paints;
+    int64_t paint_started_ns;
     unsigned long paint_ms;     /* the last painting's time */
     const char *name;           /* for the log and the test switch's files */
     int slot;                   /* its picture slot on OpenGL/Vulkan (one a window shown at once; higher over lower) */
@@ -154,6 +155,11 @@ void um_part(struct UmPart *parts, int *n, float u, float m, float x, float y, f
  *  changed since the last painting are restored from the base. False: nothing changed. True: the canvas is clipped
  *  to what must be painted; paint the live part, then um_host_parts_end. */
 TbBool um_host_parts(struct UmHost *h, const struct UmPart *parts, int n, TbBool full);
+/** Disjoint transparent overlay regions. Clip to each in turn and paint in original order.
+ *  The host keeps their union for presentation. Full means um_host_begin cleared the canvas. */
+enum { UmMaxRegions = 8 };
+struct UmRegions { int box[UmMaxRegions][4]; };
+int um_host_overlay_parts(struct UmHost *h, const struct UmPart *parts, int n, TbBool full, struct UmRegions *regions);
 void um_host_parts_end(struct UmHost *h);
 /** Shows the canvas this frame with its top left corner at (x, y) on the screen. */
 void um_host_show(struct UmHost *h, int x, int y);

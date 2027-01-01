@@ -103,6 +103,9 @@ PlayerBitFlags get_player_vision_mask(PlayerNumber plyr_idx);
 TbBool map_block_revealed(const struct Map *mapblk, PlayerNumber plyr_idx);
 TbBool map_block_revealed_to_players(const struct Map *mapblk, PlayerBitFlags players);
 TbBool map_block_revealed_directly(const struct Map* mapblk, PlayerNumber plyr_idx);
+/** Capture who shares vision for one read-only scan. Never retain this mask across game actions. */
+const PlayerBitFlags *map_scan_vision(PlayerNumber plyr_idx, PlayerBitFlags *storage);
+TbBool map_block_revealed_in_scan(const struct Map *mapblk, PlayerNumber plyr_idx, const PlayerBitFlags *vision);
 
 TbBool valid_dig_position(PlayerNumber plyr_idx, long stl_x, long stl_y);
 long get_ceiling_height(const struct Coord3d *pos);

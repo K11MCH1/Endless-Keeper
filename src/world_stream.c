@@ -379,6 +379,7 @@ struct WorldState {
     struct ChunkTable store;           /* frozen chunk records (zlib) */
     struct ChunkTable memory;          /* map memory: CHUNK_STL_CELLS u16 panel codes, raw */
     struct WorldKeeper keepers[WORLD_MAX_KEEPERS];
+    int16_t keeper_slot[PLAYERS_MAX]; /* derived index + 1, zero empty, negative for shared slots */
     int keeper_count;
     PlayerBitFlags player_heart_frozen; /* the human players whose heart is in a frozen chunk */
     GameTurn last_shift_turn;
@@ -387,6 +388,7 @@ struct WorldState {
     struct WorldPortal *portals;
     int portal_count, portal_cap;
     GameTurn neutral_notice[PLAYERS_MAX]; /* per Keeper for this session only, zero until warned */
+    TbBool first_turn_pending; /* new world only, never reset player resources on a reload */
     TbBool rebind_hearts;              /* set after loading a save: bind_hearts on the next turn */
     struct WorldLairWait lair_waits[WORLD_LAIR_WAITS_MAX]; /* not saved: a save drops lairs still waiting */
     GameTurn keeper_last_near[WORLD_MAX_KEEPERS]; /* last turn a human was near an awake keeper (not saved) */
@@ -868,12 +870,32 @@ static int keeper_index(const struct WgStructId *id)
     return -1;
 }
 
+static void rebuild_keeper_slots(void);
+
+static int keeper_slot_scan(PlayerNumber p, TbBool live)
+{
+    for (int k = 0; k < W.keeper_count; ++k)
+        if (W.keepers[k].slot == p && (!live || W.keepers[k].state != WKSt_Destroyed))
+            return k;
+    return -1;
+}
+
+static int keeper_in_slot(PlayerNumber p, TbBool live)
+{
+    if (p < 0 || p >= PLAYERS_MAX)
+        return -1;
+    const int entry = W.keeper_slot[p];
+    /* Preserve first-match order if an older save has overlapping assignments. */
+    if (entry < 0)
+        return keeper_slot_scan(p, live);
+    if (entry == 0 || (live && W.keepers[entry - 1].state == WKSt_Destroyed))
+        return -1;
+    return entry - 1;
+}
+
 static TbBool slot_in_use(PlayerNumber plyr_idx)
 {
-    for (int i = 0; i < W.keeper_count; i++)
-        if ((W.keepers[i].slot == plyr_idx) && (W.keepers[i].state != WKSt_Destroyed))
-            return true;
-    return false;
+    return keeper_in_slot(plyr_idx, true) >= 0;
 }
 
 /* The players the world's keepers take, in order. A single-player run: 1-3 and 6-8 as before, then 10-15. A network
@@ -1023,6 +1045,7 @@ static PlayerNumber keeper_take_slot(int k)
         if (seat < 1 || !dm_room.roster.member[seat].bot) return game.neutral_player_num;
         wk->slot = dm_player(seat);
         wk->state = WKSt_Passive;
+        rebuild_keeper_slots();
         return wk->slot;
     }
     const PlayerNumber *slots = keeper_slots_9;
@@ -1043,6 +1066,7 @@ static PlayerNumber keeper_take_slot(int k)
         undead_bind(k, p);
         wk->slot = p;
         wk->state = WKSt_Passive;
+        rebuild_keeper_slots();
         SYNCLOG("World: keeper@%d,%d takes player %d", (int)wk->id.start_cx, (int)wk->id.start_cy, (int)p);
         return p;
     }
@@ -1095,9 +1119,8 @@ TbBool world_player_is_human(PlayerNumber plyr_idx)
 {
     if ((plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx == PLAYER_GOOD) || (plyr_idx == game.neutral_player_num))
         return false;
-    for (int k = 0; k < W.keeper_count; k++)
-        if (W.keepers[k].slot == plyr_idx)
-            return false;
+    if (keeper_in_slot(plyr_idx, false) >= 0)
+        return false;
     if (plyr_idx == PLAYER0)
         return true;
     const struct PlayerInfo *player = get_player(plyr_idx);
@@ -1107,10 +1130,7 @@ TbBool world_player_is_human(PlayerNumber plyr_idx)
 
 TbBool world_player_is_keeper(PlayerNumber plyr_idx)
 {
-    for (int k = 0; k < W.keeper_count; k++)
-        if ((W.keepers[k].slot == plyr_idx) && (plyr_idx >= 0))
-            return true;
-    return false;
+    return keeper_in_slot(plyr_idx, false) >= 0;
 }
 
 /* each slot's keeper as its server knows it (world_player_identity + 1; 0: not known), for joined games (2026-12-09,
@@ -1130,19 +1150,42 @@ int32_t world_player_identity(PlayerNumber plyr_idx)
 {
     if (netstate_is_client() && (plyr_idx >= 0) && (plyr_idx < PLAYERS_MAX) && (slot_identity[plyr_idx] != 0)) /* mp: server */
         return slot_identity[plyr_idx] - 1;
-    for (int k = 0; k < W.keeper_count; k++)
-        if ((W.keepers[k].slot == plyr_idx) && (plyr_idx >= 0))
-            return 1000 + k;
-    return plyr_idx;
+    const int k = keeper_in_slot(plyr_idx, false);
+    return k >= 0 ? 1000 + k : plyr_idx;
 }
 
-/** Server, every 16 turns: each slot's keeper, for joined games (slot_identity). */
+static void publish_keeper_slots(void)
+{
+    if (netstate_is_server())
+        for (PlayerNumber p = 0; p < PLAYERS_MAX; p++)
+            slot_identity[p] = world_player_identity(p) + 1;
+}
+
+/* Registration starts unassigned. Assignment, release and loading a save
+   are the only ways to change a slot. Publish on that turn so a newly
+   occupied seat cannot lend its colours to the previous keeper. */
+static void rebuild_keeper_slots(void)
+{
+    memset(W.keeper_slot, 0, sizeof(W.keeper_slot));
+    for (int k = 0; k < W.keeper_count; ++k)
+    {
+        const PlayerNumber p = W.keepers[k].slot;
+        if (p >= 0 && p < PLAYERS_MAX)
+            W.keeper_slot[p] = W.keeper_slot[p] ? -1 : k + 1;
+    }
+    publish_keeper_slots();
+}
+
 static void slot_identity_server_turn(void)
 {
-    if (!netstate_is_server() || ((game.play_gameturn & 15) != 5))
+    if ((game.play_gameturn & 15) != 5)
         return;
-    for (PlayerNumber p = 0; p < PLAYERS_MAX; p++)
-        slot_identity[p] = world_player_identity(p) + 1;
+    publish_keeper_slots();
+    if (getenv("KFX_PERF_CHECK"))
+        for (PlayerNumber p = 0; p < PLAYERS_MAX; p++)
+            if (keeper_in_slot(p, false) != keeper_slot_scan(p, false) ||
+                keeper_in_slot(p, true) != keeper_slot_scan(p, true))
+                ERRORLOG("Keeper slot index differs for player %d", (int)p);
 }
 
 /** Every human player. */
@@ -1182,9 +1225,9 @@ static uint8_t owner_to_world(PlayerNumber plyr_idx)
         return WOwn_Player;
     if (plyr_idx == PLAYER_GOOD)
         return WOwn_Heroes;
-    for (int i = 0; (i < W.keeper_count) && (i < WORLD_KEEPER_CODES); i++)
-        if ((W.keepers[i].slot == plyr_idx) && (W.keepers[i].state != WKSt_Destroyed))
-            return (uint8_t)(WOwn_Keeper0 + i);
+    const int i = keeper_in_slot(plyr_idx, true);
+    if (i >= 0 && i < WORLD_KEEPER_CODES)
+        return (uint8_t)(WOwn_Keeper0 + i);
     if (world_player_is_human(plyr_idx) && (plyr_idx > 0) && (plyr_idx < 256 - WOwn_HumanBase))
         return (uint8_t)(WOwn_HumanBase + plyr_idx);
     return WOwn_Neutral;
@@ -1599,7 +1642,10 @@ static void apply_forest_network(int32_t cx, int32_t cy, struct WorldChunkData *
     }
     if (!has_forest)
         return;
-    if (W.gen_version >= WG_FOREST_ROADS_VERSION)
+    /* The main menu's camera tours isolated scenes. Building a cross-region
+       road network for travel between them can stall the glide for hundreds
+       of ms. Keep the object mask below and the full planner in every game. */
+    if (W.gen_version >= WG_FOREST_ROADS_VERSION && !world_attract_scenery())
     {
         struct WfChunkPlan plan;
         if (wf_plan_chunk(W.gen, cx, cy, forest_extra_sites, NULL, &plan) == 0)
@@ -2338,16 +2384,30 @@ static struct BookStart *book_starts;
 static int book_start_n, book_start_cap;
 
 /** The two reward caves nearest a start: the question as it was always asked. */
-static void book_caves_find(int64_t xs, int64_t ys, int64_t cave[2][2])
+static void book_caves_find(int64_t xs, int64_t ys, int64_t cave[2][2], TbBool urgent)
 {
-    struct WgStructRef near[32];
-    const int n = min(wg_structures_in(W.gen, xs - BOOK_REACH, ys - BOOK_REACH, xs + BOOK_REACH, ys + BOOK_REACH,
-        1u << WgT_Reward, near, 32), 32);
+    /* The regular background scan has already visited the whole box. Split
+       only a blocking lookup, and finish it on the same simulation turn. */
+    int64_t origins[WG_REWARD_ORIGINS][2];
+    const int found = wg_reward_origins(W.gen, xs - BOOK_REACH, ys - BOOK_REACH, xs + BOOK_REACH, ys + BOOK_REACH,
+        origins, urgent && kfx_job_threads() > 1 ? kfx_parallel_for : NULL);
+    const int n = min(found, WG_REWARD_ORIGINS);
+    if (getenv("KFX_PERF_CHECK"))
+    {
+        struct WgStructRef refs[WG_REWARD_ORIGINS];
+        const int expected = wg_structures_in(W.gen, xs - BOOK_REACH, ys - BOOK_REACH, xs + BOOK_REACH, ys + BOOK_REACH,
+            1u << WgT_Reward, refs, WG_REWARD_ORIGINS);
+        if (expected != found)
+            ERRORLOG("Reward cave count differs (%d vs %d)", found, expected);
+        for (int i = 0; i < n && i < expected; ++i)
+            if ((refs[i].origin_x != origins[i][0]) || (refs[i].origin_y != origins[i][1]))
+                ERRORLOG("Reward cave origin differs at %d", i);
+    }
     double best[2] = {1e30, 1e30};
     cave[0][0] = cave[0][1] = cave[1][0] = cave[1][1] = INT64_MIN;
     for (int i = 0; i < n; i++)
     {
-        const double dx = (double)(near[i].origin_x - xs), dy = (double)(near[i].origin_y - ys);
+        const double dx = (double)(origins[i][0] - xs), dy = (double)(origins[i][1] - ys);
         const double d = sqrt(dx * dx + dy * dy);
         const int slot = (d < best[0]) ? 0 : ((d < best[1]) ? 1 : -1);
         if (slot < 0)
@@ -2359,8 +2419,8 @@ static void book_caves_find(int64_t xs, int64_t ys, int64_t cave[2][2])
             cave[1][1] = cave[0][1];
         }
         best[slot] = d;
-        cave[slot][0] = near[i].origin_x;
-        cave[slot][1] = near[i].origin_y;
+        cave[slot][0] = origins[i][0];
+        cave[slot][1] = origins[i][1];
     }
 }
 
@@ -2411,16 +2471,15 @@ static TbBool book_start_step(struct BookStart *b)
     {
         const int64_t x1 = b->xs - BOOK_REACH + (int64_t)(b->next % BOOK_SQUARES_SIDE) * BOOK_SQUARE;
         const int64_t y1 = b->ys - BOOK_REACH + (int64_t)(b->next / BOOK_SQUARES_SIDE) * BOOK_SQUARE;
-        struct WgStructRef some[8];
         wg_structures_in(W.gen, x1, y1, min(x1 + BOOK_SQUARE - 1, b->xs + BOOK_REACH), min(y1 + BOOK_SQUARE - 1, b->ys + BOOK_REACH),
-            1u << WgT_Reward, some, 8);
+            1u << WgT_Reward, NULL, 0);
         b->next++;
         if (b->next < BOOK_SQUARES)
             return false;
         if ((wg_structure_memory_epoch(W.gen) != b->epoch) && (b->again < 3))
             return false; /* (emptied during the last square: once more, at the next step) */
     }
-    book_caves_find(b->xs, b->ys, b->cave);
+    book_caves_find(b->xs, b->ys, b->cave, false);
     b->ready = 1;
     return true;
 }
@@ -2451,12 +2510,12 @@ static TbBool book_cave_guaranteed(const struct WgStructRef *ref)
         int64_t found[2][2];
         struct BookStart *b = book_start_of(xs, ys);
         if (b == NULL)
-            book_caves_find(xs, ys, found);
+            book_caves_find(xs, ys, found, true);
         else
         {
             if (!b->ready)
             {
-                book_caves_find(xs, ys, b->cave); /* needed before the squares were through: at once, as it always was */
+                book_caves_find(xs, ys, b->cave, true); /* needed before the squares were through: at once, as it always was */
                 b->ready = 1;
             }
             memcpy(found, b->cave, sizeof(found));
@@ -2767,6 +2826,7 @@ static TbBool generate_chunk_data(int32_t cx, int32_t cy, struct WorldChunkData 
     apply_setpieces(cx, cy, cd); /* set pieces (world_setpiece.c): decided before the outposts, which keep off them */
     const int64_t after_sp = world_prof_now();
     apply_outposts(cx, cy, cd);
+    const int64_t after_sites = world_prof_now();
     apply_forest_network(cx, cy, cd);
     const int64_t after_op = world_prof_now();
     if (!world_attract_active())
@@ -2790,8 +2850,9 @@ static TbBool generate_chunk_data(int32_t cx, int32_t cy, struct WorldChunkData 
     cm_soon_mats(cx, cy, cd); /* a new start's Welcome Mat, laid while this chunk of its ground was still to come */
     gt[5] = world_prof_now();
     if (gt0 && gt[5] - gt[4] >= 1000000)
-        SYNCLOG("Overlay us (%d,%d) setpieces %ld outposts %ld grading %ld", (int)cx,(int)cy,
-            (long)((after_sp-gt[4])/1000),(long)((after_op-after_sp)/1000),(long)((gt[5]-after_op)/1000));
+        SYNCLOG("Overlay us (%d,%d) setpieces %ld outposts %ld forest %ld grading %ld", (int)cx,(int)cy,
+            (long)((after_sp-gt[4])/1000),(long)((after_sites-after_sp)/1000),(long)((after_op-after_sites)/1000),
+            (long)((gt[5]-after_op)/1000));
     apply_stamps(cx, cy, cd);
     limit_generated_gems(cx, cy, cd->kind);
     gt[6] = world_prof_now();
@@ -4504,6 +4565,15 @@ static void forest_paths(struct WorldChunkData *cd, MapSlabCoord sx0, MapSlabCoo
     }
 }
 
+/* A paged chunk starts at a page boundary and uses the same row order.
+   Keep the ordinary window and unaligned coordinates on their accessors. */
+static struct WorldPage *fill_page(MapSlabCoord x, MapSlabCoord y)
+{
+    if (!world_paged || WG_CHUNK != WP_CHUNK_SLABS || wp_slb_index(x, y) != 0)
+        return NULL;
+    return wp_page_of_slab(x, y);
+}
+
 /** Writes chunks into the window. The band's columns must have been released (clear_band). */
 static void fill_chunks(struct FillChunk *list, int count)
 {
@@ -4514,16 +4584,22 @@ static void fill_chunks(struct FillChunk *list, int count)
         MapSlabCoord sx0 = window_chunk_slab(list[c].lcx), sy0 = window_chunk_slab(list[c].lcy);
         if (world_gen_version() < WG_FOREST_ROADS_VERSION)
             forest_paths(cd,sx0,sy0);
+        struct WorldPage *page = fill_page(sx0, sy0);
         for (int i = 0; i < WG_CHUNK_CELLS; i++)
         {
-            struct SlabMap *slb = get_slabmap_block(sx0 + i % WG_CHUNK, sy0 + i / WG_CHUNK);
+            const MapSlabCoord x = sx0 + i % WG_CHUNK, y = sy0 + i / WG_CHUNK;
+            struct SlabMap *slb = page ? &page->slab[i] : get_slabmap_block(x, y);
             slb->kind = cd->kind[i];
             slb->room_index = 0;
             slb->next_in_room = 0;
-            SlabCodedCoords slb_num = get_slab_number(sx0 + i % WG_CHUNK, sy0 + i / WG_CHUNK);
-            (*slab_ext_initial_ptr(slb_num)) = cd->texture_initial[i];
-            set_slab_owner(sx0 + i % WG_CHUNK, sy0 + i / WG_CHUNK, owner_to_engine(cd->owner[i]));
-            (*slab_ext_ptr(slb_num)) = cd->texture[i];
+            /* Scripts observe the initial texture and the owner's pack,
+               then the saved texture overrides the result. */
+            const SlabCodedCoords number = page ? 0 : get_slab_number(x, y);
+            unsigned char *initial = page ? &page->ext_initial[i] : slab_ext_initial_ptr(number);
+            *initial = cd->texture_initial[i];
+            set_slab_owner(x, y, owner_to_engine(cd->owner[i]));
+            unsigned char *texture = page ? &page->ext[i] : slab_ext_ptr(number);
+            *texture = cd->texture[i];
         }
     }
     /* 2. automatic walls and earth next to claimed ground */
@@ -4531,10 +4607,11 @@ static void fill_chunks(struct FillChunk *list, int count)
     {
         struct WorldChunkData *cd = list[c].cd;
         MapSlabCoord sx0 = window_chunk_slab(list[c].lcx), sy0 = window_chunk_slab(list[c].lcy);
+        struct WorldPage *page = fill_page(sx0, sy0);
         for (int i = 0; i < WG_CHUNK_CELLS; i++)
         {
             MapSlabCoord x = sx0 + i % WG_CHUNK, y = sy0 + i / WG_CHUNK;
-            struct SlabMap *slb = get_slabmap_block(x, y);
+            struct SlabMap *slb = page ? &page->slab[i] : get_slabmap_block(x, y);
             if (cd->wall[i])
                 slb->kind = choose_pretty_type(slabmap_owner(slb), x, y);
             else if (slb->kind == SlbT_EARTH)
@@ -4552,6 +4629,9 @@ static void fill_chunks(struct FillChunk *list, int count)
     struct HeartGuard guards[HEART_GUARDS_MAX]; /* a heart on the ring (a neighbour chunk's) is kept as it is */
     const int nguards = guard_hearts(bx1 - 1, by1 - 1, min(bx2 + 1, game.map_tiles_x - 1), min(by2 + 1, game.map_tiles_y - 1),
         bx1, by1, bx2, by2, guards);
+    /* The membership filter tracks new fixture lights as they are placed.
+       A miss avoids walking every static light for each incoming slab. */
+    if (world_paged) light_begin_slab_batch();
     for (MapSlabCoord y = max(by1 - 1, 0); y <= min(by2 + 1, game.map_tiles_y - 1); y++)
     {
         for (MapSlabCoord x = max(bx1 - 1, 0); x <= min(bx2 + 1, game.map_tiles_x - 1); x++)
@@ -4571,26 +4651,31 @@ static void fill_chunks(struct FillChunk *list, int count)
                 slb->health = health;
         }
     }
+    if (world_paged) light_end_slab_batch();
     unguard_hearts(guards, nguards);
     /* 4. health, rooms, doors, things, revealed flags */
     for (int c = 0; c < count; c++)
     {
         struct WorldChunkData *cd = list[c].cd;
         MapSlabCoord sx0 = window_chunk_slab(list[c].lcx), sy0 = window_chunk_slab(list[c].lcy);
+        struct WorldPage *page = fill_page(sx0, sy0);
         for (int i = 0; i < WG_CHUNK_CELLS; i++)
         {
-            struct SlabMap *slb = get_slabmap_block(sx0 + i % WG_CHUNK, sy0 + i / WG_CHUNK);
             if (cd->health[i] > 0)
+            {
+                struct SlabMap *slb = page ? &page->slab[i] : get_slabmap_block(sx0 + i % WG_CHUNK, sy0 + i / WG_CHUNK);
                 slb->health = cd->health[i];
+            }
         }
     }
     for (int c = 0; c < count; c++)
     {
         MapSlabCoord sx0 = window_chunk_slab(list[c].lcx), sy0 = window_chunk_slab(list[c].lcy);
+        struct WorldPage *page = fill_page(sx0, sy0);
         for (int i = 0; i < WG_CHUNK_CELLS; i++)
         {
             MapSlabCoord x = sx0 + i % WG_CHUNK, y = sy0 + i / WG_CHUNK;
-            struct SlabMap *slb = get_slabmap_block(x, y);
+            struct SlabMap *slb = page ? &page->slab[i] : get_slabmap_block(x, y);
             RoomKind rkind = slab_corresponding_room(slb->kind);
             if ((rkind > 0) && (slb->room_index == 0))
             {
@@ -4821,6 +4906,9 @@ static void bind_hearts(void)
 
 static void setup_keepers(void)
 {
+    const int64_t start = world_prof_now();
+    int added = 0;
+    panel_map_batch_begin();
     for (int k = 0; k < W.keeper_count; k++)
     {
         struct WorldKeeper *wk = &W.keepers[k];
@@ -4839,6 +4927,7 @@ static void setup_keepers(void)
         }
         struct PlayerInfo *player = get_player(p);
         post_init_player(player);
+        added++;
         init_creature_states_for_player(p);
         struct Dungeon *dungeon = get_players_num_dungeon(p);
         if (!dungeon_invalid(dungeon))
@@ -4860,6 +4949,11 @@ static void setup_keepers(void)
         SYNCLOG("World: keeper@%d,%d set up as player %d (passive, threat radius %d)", (int)wk->id.start_cx,
             (int)wk->id.start_cy, (int)p, (int)wk->threat_radius);
     }
+    const int64_t refresh = added && start ? world_prof_now() : 0;
+    panel_map_batch_end();
+    if (refresh)
+        SYNCLOG("World profile: %d keepers set up in %.2f ms, local map %.2f ms", added,
+            (double)(refresh-start) / 1e6, (double)(world_prof_now()-refresh) / 1e6);
 }
 
 static TbBool human_creature_near_keeper(const struct WorldKeeper *wk, PlayerNumber plyr_idx);
@@ -5020,6 +5114,7 @@ static void keeper_release_slot(int k)
     if (world_crown_colour(p)) world_misdeeds_clear_renown(p);
     world_crown_release(p);
     wk->slot = -1;
+    rebuild_keeper_slots();
     wk->set_up = 0;
     wk->heart_frozen = 0;
     if (wk->state != WKSt_Destroyed)
@@ -5190,8 +5285,11 @@ static void keep_essential_positions(void)
 
 TbBool world_keeper_is_passive(PlayerNumber plyr_idx)
 {
-    if (!W.active)
+    if (!W.active || plyr_idx < 0 || plyr_idx >= PLAYERS_MAX)
         return false;
+    const int entry = W.keeper_slot[plyr_idx];
+    if (entry >= 0)
+        return entry && W.keepers[entry - 1].state == WKSt_Passive;
     for (int k = 0; k < W.keeper_count; k++)
         if ((W.keepers[k].slot == plyr_idx) && (W.keepers[k].state == WKSt_Passive))
             return true;
@@ -6895,7 +6993,9 @@ static TbBool cm_under_sight(int64_t cx, int64_t cy)
 static void cm_do_queued(uint32_t now, int *loaded, int *ngone)
 {
     const int64_t t0 = get_time_tick_ns();
-    const int count_budget = (cm_count_budget() > 0) ? cm_count_budget() : (int)wrb_ops;
+    /* Scenery has a full glide to prepare its next location, and no replay. */
+    const int count_budget = (cm_count_budget() > 0) ? cm_count_budget() :
+        (world_attract_scenery() ? 1 : (int)wrb_ops);
     static int batch_test = -1;
     if (batch_test < 0) batch_test = getenv("KFX_WORLD_BATCH") && atoi(getenv("KFX_WORLD_BATCH"));
     cm_batch.enabled = batch_test && !network_is_active() && !replay.load_enable && cm_count_budget() > 0;
@@ -7611,6 +7711,21 @@ void world_prof_add(int section, int64_t t0)
         SYNCLOG("World profile: %ld synced things, %ld creatures (by player: %ld %ld %ld %ld %ld %ld %ld %ld %ld)", things,
             creatures, per_owner[0], per_owner[1], per_owner[2], per_owner[3], per_owner[4], per_owner[5], per_owner[6],
             per_owner[7], per_owner[8]);
+        /* Keep the legacy prefix for timing parsers. Include empty seats and non-seat owners too. */
+        if (dm_room.active)
+        {
+            long seated = 0;
+            for (int i = 0; i < dm_room.roster.count; i++)
+            {
+                const int p = dm_player(i);
+                if (p >= 0 && p < PLAYERS_MAX)
+                {
+                    seated += per_owner[p];
+                    SYNCLOG("World profile: seat %d player %d creatures %ld", i, p, per_owner[p]);
+                }
+            }
+            SYNCLOG("World profile: seated creatures %ld, other %ld", seated, creatures - seated);
+        }
         memset(prof_sum, 0, sizeof(prof_sum));
         memset(prof_max, 0, sizeof(prof_max));
         if (prof_calls[WPS_Needs])
@@ -7987,6 +8102,7 @@ void world_level_start(void)
     }
     if (!world_init_state())
         return;
+    W.first_turn_pending = true;
     if (dm_room.active || dm_match_active())
         dm_debug_fog_reset();
     else if (!replay.load_enable && (!network_is_active() || network_is_host())) {
@@ -8073,13 +8189,13 @@ void world_level_start(void)
             }
         }
     }
-    /* A castle beside the starting Heart puts doors in the initial pages. Their local
-     * navigation updates must wait for init_navigation just after world_level_start. */
-    const TbBool preview_doors = world_paged && getenv("KFX_WORLD_SETPIECENEAR") != NULL;
-    if (preview_doors)
+    /* Ordinary starting chunks can contain doors too. Keep their navigation
+     * colours current, but do not patch an empty mesh. init_navigation builds
+     * the whole mesh immediately after world_level_start returns. */
+    if (world_paged)
         nav_defer_begin();
     fill_chunks(list, count);
-    if (preview_doors)
+    if (world_paged)
         nav_defer_end(0, 0, game.map_subtiles_x, game.map_subtiles_y);
     for (int c = 0; c < count; c++)
         free(list[c].cd);
@@ -8130,37 +8246,6 @@ void world_level_start(void)
 /* co-op: the place being chosen needs this much more room to the east or south, for the partner's start beside it */
 static int64_t place_ext_x, place_ext_y;
 
-/** Can a start's copy go here: no keeper, fortress, portal or heroes outpost near, and only ground not made yet. */
-static TbBool stamp_place_free(const struct WorldStamp *st)
-{
-    int64_t x1, y1, x2, y2;
-    stamp_rect(st, &x1, &y1, &x2, &y2);
-    x2 += place_ext_x;
-    y2 += place_ext_y;
-    /* The outposts are asked about first, ahead of their turn below: that question is cheap and says no to more than
-       half the places, and the generator's answer is the dear one (2026-11-13: twelve joiners' places took 216 ms
-       with the generator asked first, 107 ms this way; the same places, each question being a plain yes or no). */
-    if (world_outpost_in_box(x1 - 8, y1 - 8, x2 + 8, y2 + 8))
-        return false;
-    /* no keeper, fortress or portal near (a reward cave under it is just covered) */
-    const unsigned mask = (1u << WgT_Keeper) | (1u << WgT_Fortress) | (1u << WgT_Portal);
-    /* (only how many: given room for two, the generator built them, a keeper's or a fortress's whole layout) */
-    if (wg_structures_in(W.gen, x1 - 8, y1 - 8, x2 + 8, y2 + 8, mask, NULL, 0) > 0)
-        return false;
-    if (world_outpost_in_box(x1 - 8, y1 - 8, x2 + 8, y2 + 8))
-        return false; /* nor a heroes outpost */
-    if (world_setpiece_in_box(x1 - 8, y1 - 8, x2 + 8, y2 + 8))
-        return false; /* nor a set piece (generator version 9 on) */
-    /* nor ground already made (stored or loaded): the copy goes only into freshly generated chunks */
-    for (int64_t cy = floor_div(y1 - 8, WG_CHUNK); cy <= floor_div(y2 + 8, WG_CHUNK); cy++)
-        for (int64_t cx = floor_div(x1 - 8, WG_CHUNK); cx <= floor_div(x2 + 8, WG_CHUNK); cx++)
-            if ((table_find(&W.store, (int32_t)cx, (int32_t)cy) != NULL) ||
-                (world_paged && (wp_page(engine_chunk_of(cx), engine_chunk_of(cy)) != NULL)) ||
-                (cm_soon_ring(cx, cy) > 0)) /* (still coming for another new start or a landing: made, as it used to be) */
-                return false;
-    return true;
-}
-
 /** Version 7: a start's copy goes nowhere in or by an ocean, a river province or Dead Man's Land (a copy of the start
  *  there would be a blob cut off by liquid, or bare earth). Players may spawn near a Dark Forest, never inside one.
  *  Asked after the cheaper checks: it reads biomes round it. */
@@ -8185,6 +8270,36 @@ static TbBool stamp_land_fits(const struct WorldStamp *st)
             }
         }
     }
+    return true;
+}
+
+/** Can a start's copy go here: no keeper, fortress, portal or heroes outpost near, and only ground not made yet. */
+static TbBool stamp_place_free(const struct WorldStamp *st, TbBool land_first)
+{
+    int64_t x1, y1, x2, y2;
+    stamp_rect(st, &x1, &y1, &x2, &y2);
+    x2 += place_ext_x;
+    y2 += place_ext_y;
+    /* Most rejected starts can be ruled out from the outpost regions
+       alone. Keep set piece decisions in their original order. */
+    if (world_outpost_in_box(x1 - 8, y1 - 8, x2 + 8, y2 + 8))
+        return false;
+    if (land_first && !stamp_land_fits(st))
+        return false;
+    /* no keeper, fortress or portal near (a reward cave under it is just covered) */
+    const unsigned mask = (1u << WgT_Keeper) | (1u << WgT_Fortress) | (1u << WgT_Portal);
+    /* (only how many: given room for two, the generator built them, a keeper's or a fortress's whole layout) */
+    if (wg_has_structure(W.gen, x1 - 8, y1 - 8, x2 + 8, y2 + 8, mask))
+        return false;
+    if (world_setpiece_in_box(x1 - 8, y1 - 8, x2 + 8, y2 + 8))
+        return false; /* nor a set piece (generator version 9 on) */
+    /* nor ground already made (stored or loaded): the copy goes only into freshly generated chunks */
+    for (int64_t cy = floor_div(y1 - 8, WG_CHUNK); cy <= floor_div(y2 + 8, WG_CHUNK); cy++)
+        for (int64_t cx = floor_div(x1 - 8, WG_CHUNK); cx <= floor_div(x2 + 8, WG_CHUNK); cx++)
+            if ((table_find(&W.store, (int32_t)cx, (int32_t)cy) != NULL) ||
+                (world_paged && (wp_page(engine_chunk_of(cx), engine_chunk_of(cy)) != NULL)) ||
+                (cm_soon_ring(cx, cy) > 0)) /* (still coming for another new start or a landing: made, as it used to be) */
+                return false;
     return true;
 }
 
@@ -8229,7 +8344,7 @@ static TbBool choose_offset_near(PlayerNumber plyr, int64_t ndx, int64_t ndy, in
         {
             const long a = (k * (ANGLE_MASK + 1) / 16) & ANGLE_MASK;
             const struct WorldStamp st = {plyr, ndx + ((int64_t)LbSinL(a) * r) / 65536, ndy - ((int64_t)LbCosL(a) * r) / 65536};
-            if (!stamp_place_free(&st) || !stamp_land_fits(&st))
+            if (!stamp_place_free(&st, false) || !stamp_land_fits(&st))
                 continue;
             *dx = st.dx;
             *dy = st.dy;
@@ -8300,8 +8415,10 @@ static TbBool choose_seat_offset(PlayerNumber plyr, int64_t *dx, int64_t *dy)
     {
     const long radius = (long)isqrt64((int64_t)n * SPAWN_SPACING * SPAWN_SPACING);
     const long angle = (ANGLE_EAST + (long)(n - 1) * SPAWN_GOLDEN_ANGLE) & ANGLE_MASK;
-    /* the co-op starts' room is kept when the spiral allows it; when it doesn't, a start 1000 slabs off them will do */
-    for (int pass = 0; pass < 2; pass++)
+    /* The second pass only relaxes the co-op clearance. A site that
+       already met the larger gap failed for an unchanged reason. */
+    const int passes = solo == W.stamp_count ? 1 : 2;
+    for (int pass = 0; pass < passes; pass++)
     {
         const int64_t coop_gap = (pass == 0) ? COOP_SPAWN_GAP : SPAWN_SPACING;
         for (size_t o = 0; o < sizeof(outs) / sizeof(outs[0]); o++)
@@ -8319,11 +8436,13 @@ static TbBool choose_seat_offset(PlayerNumber plyr, int64_t *dx, int64_t *dy)
                 const int64_t nearest = nearest_start2(plyr, st.dx, st.dy, false);
                 if ((nearest < (int64_t)SPAWN_SPACING * SPAWN_SPACING) || (nearest > (int64_t)SPAWN_MAX_GAP * SPAWN_MAX_GAP))
                     continue;
-                if (nearest_start2(plyr, st.dx, st.dy, true) < coop_gap * coop_gap)
-                    continue;
-                if (!stamp_land_fits(&st))
-                    continue;
-                if (!stamp_place_free(&st))
+                if (passes > 1)
+                {
+                    const int64_t party = nearest_start2(plyr, st.dx, st.dy, true);
+                    if (party < coop_gap * coop_gap || (pass && party >= (int64_t)COOP_SPAWN_GAP * COOP_SPAWN_GAP))
+                        continue;
+                }
+                if (!stamp_place_free(&st, true))
                     continue;
                 if (pass > 0)
                     SYNCLOG("World: player %d's start goes nearer the co-op starts than %d slabs (no room on the spiral)",
@@ -8370,9 +8489,7 @@ static TbBool choose_coop_offset(PlayerNumber plyr, int64_t *dx, int64_t *dy)
                 continue;
             if (nearest_start2(plyr, st.dx, st.dy, true) < (int64_t)SPAWN_SPACING * SPAWN_SPACING)
                 continue;
-            if (!stamp_land_fits(&st))
-                continue;
-            if (!stamp_place_free(&st))
+            if (!stamp_place_free(&st, true))
                 continue;
             *dx = st.dx;
             *dy = st.dy;
@@ -8414,8 +8531,8 @@ static void circles_welcome_mat(PlayerNumber p, int64_t sx, int64_t sy)
             break;
         i = thing->next_of_class;
         TbBool enemy = (thing->owner == PLAYER_GOOD) && !world_raid_hero(thing);
-        for (int k = 0; (k < W.keeper_count) && !enemy; k++)
-            enemy = (W.keepers[k].slot == thing->owner);
+        if (!enemy)
+            enemy = world_player_is_keeper(thing->owner);
         if (!enemy || ((get_creature_model_flags(thing) & CMF_IsSpecDigger) != 0))
             continue;
         const double dx = (double)(world_slab_x_of(subtile_slab(thing->mappos.x.stl.num)) - sx);
@@ -11376,9 +11493,10 @@ static void world_profkeepers(void)
         return;
     static struct WgStructRef refs[WORLD_MAX_KEEPERS];
     const char *rank = getenv("KFX_WORLD_KEEPER_RANK");
-    const int mode = rank ? atoi(rank) : 0;
+    const int mode = rank ? atoi(rank) : 1;
     const int64_t t0 = get_time_tick_ns();
-    const int ranked = mode ? wg_rank_keepers(W.gen, refs, WORLD_MAX_KEEPERS, want) : -1;
+    const int ranked = mode ? wg_rank_keepers(W.gen, refs, WORLD_MAX_KEEPERS, want,
+        kfx_job_threads() > 1 ? kfx_parallel_for : NULL) : -1;
     static struct WgStructRef verify[WORLD_MAX_KEEPERS];
     if (mode == 2 && ranked >= 0)
         memcpy(verify, refs, sizeof(verify));
@@ -11424,6 +11542,25 @@ static void world_profkeepers(void)
     SYNCLOG("World profkeepers: %d chunks loaded for %d keepers (%d found)", loaded, min(n, want), found);
 }
 
+/* The local effect list can be interleaved with synchronized things on the
+ * same tile. Keep the order of all synced entries when comparing two dumps. */
+static ThingIndex statehash_synced_link(ThingIndex idx, TbBool forward)
+{
+    for (int i = 0; !thing_index_synced(idx) && i < UNSYNCED_THINGS_COUNT; ++i) {
+        const struct Thing *local = thing_get(idx);
+        idx = forward ? local->next_on_mapblk : local->prev_on_mapblk;
+    }
+    return idx;
+}
+
+static uint64_t statehash_page(const struct WorldPage *pg, const struct MapRecord *records, uint64_t key)
+{
+    uint64_t h = XXH3_64bits_withSeed(records, WP_CHUNK_STL_CELLS * sizeof(*records), key);
+    h = XXH3_64bits_withSeed(pg->slab, sizeof(pg->slab), h);
+    h = XXH3_64bits_withSeed(pg->ext, sizeof(pg->ext), h);
+    return XXH3_64bits_withSeed(pg->ext_initial, sizeof(pg->ext_initial), h);
+}
+
 /** Test switch KFX_WORLD_STATEHASH=<n>: every n turns a fingerprint of the simulation's state goes to the log, in
  *  parts, so that two runs (or two builds) can be compared and a difference placed: every synced thing (the whole
  *  struct), every creature's control block, the loaded pages (map, slabs, slab extras; their navigation colours,
@@ -11440,12 +11577,12 @@ static void world_statehash(void)
     }
     if ((every <= 0) || !W.active || ((game.play_gameturn % every) != 0))
         return;
+    TbBool dump_now = false;
     {
         /* KFX_WORLD_STATEDUMP="<turn>[+<turn>...],<file>": at those turns every synced thing (index, struct) goes
            to <file>.<turn> and every creature's control block (thing index, struct) to <file>.<turn>.cc, to find
            which bytes differ between two runs */
         const char *dump = getenv("KFX_WORLD_STATEDUMP");
-        TbBool dump_now = false;
         if ((dump != NULL) && (strchr(dump, ',') != NULL))
         {
             for (const char *t = dump; (t != NULL) && (t < strchr(dump, ',')); t = strchr(t, '+') ? strchr(t, '+') + 1 : NULL)
@@ -11479,6 +11616,7 @@ static void world_statehash(void)
                 (int)sizeof(struct CreatureControl));
         }
     }
+    uint64_t h_sim_things = 0, h_sim_pages = 0;
     uint64_t h_things = 0, h_cctrl = 0, h_pages = 0, h_light = 0, h_statlight = 0, h_nav = 0, h_gold = 0;
     long n_things = 0, n_creatures = 0, n_pages = 0;
     for (long i = 1; i < THINGS_COUNT; i++)
@@ -11503,6 +11641,15 @@ static void world_statehash(void)
             tcopy.roomflag.display_timer = 0;
         }
         h_things = XXH3_64bits_withSeed(&tcopy, sizeof(struct Thing), h_things);
+        if (dump_now) {
+            /* Preserve the original hash and raw dump. The second comparison
+               ignores local particle links and the UNSYNC_RANDOM emitter timer. */
+            tcopy.next_on_mapblk = statehash_synced_link(tcopy.next_on_mapblk, true);
+            tcopy.prev_on_mapblk = statehash_synced_link(tcopy.prev_on_mapblk, false);
+            if (tcopy.class_id == TCls_EffectGen)
+                tcopy.effect_generator.generation_delay = 0;
+            h_sim_things = XXH3_64bits_withSeed(&tcopy, sizeof(tcopy), h_sim_things);
+        }
         if (thing->class_id == TCls_Creature)
         {
             const struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
@@ -11532,11 +11679,12 @@ static void world_statehash(void)
             const uint64_t key = ((uint64_t)(uint32_t)pg->cx << 32) | (uint32_t)pg->cy;
             static struct MapRecord records[WP_CHUNK_STL_CELLS];
             wp_export_map(pg, records);
-            uint64_t h = XXH3_64bits_withSeed(records, sizeof(records), key);
-            h = XXH3_64bits_withSeed(pg->slab, sizeof(pg->slab), h);
-            h = XXH3_64bits_withSeed(pg->ext, sizeof(pg->ext), h);
-            h = XXH3_64bits_withSeed(pg->ext_initial, sizeof(pg->ext_initial), h);
-            h_pages += h;
+            h_pages += statehash_page(pg, records, key);
+            if (dump_now) {
+                for (int i = 0; i < WP_CHUNK_STL_CELLS; ++i)
+                    records[i].block.mapwho = statehash_synced_link(records[i].block.mapwho, true);
+                h_sim_pages += statehash_page(pg, records, key);
+            }
             h_statlight += XXH3_64bits_withSeed(pg->stat_light, sizeof(pg->stat_light), key);
             h_light += XXH3_64bits_withSeed(pg->lightness, sizeof(pg->lightness), key);
             h_nav += XXH3_64bits_withSeed(pg->nav, sizeof(pg->nav), key);
@@ -11549,6 +11697,9 @@ static void world_statehash(void)
         const int64_t gold = dungeon_invalid(dungeon) ? 0 : (int64_t)dungeon->total_money_owned;
         h_gold = XXH3_64bits_withSeed(&gold, sizeof(gold), h_gold);
     }
+    if (dump_now)
+        SYNCLOG("World dump without local effects turn %lu: things %016llx pages %016llx",
+            (unsigned long)game.play_gameturn, (unsigned long long)h_sim_things, (unsigned long long)h_sim_pages);
     SYNCLOG("World statehash turn %lu: things %016llx (%ld) creatures %016llx (%ld) pages %016llx (%ld) light %016llx "
         "statlight %016llx nav %016llx gold %016llx seeds %08lx %08lx %08lx stored %lu",
         (unsigned long)game.play_gameturn, (unsigned long long)h_things, n_things, (unsigned long long)h_cctrl,
@@ -15362,8 +15513,11 @@ void world_process_turn(void)
     kmap_poll();
     world_autosave_poll(); /* the dawn autosave is written on its own thread: says how it went, once it is written */
     world_spread_abilities();
-    if (game.play_gameturn <= 1)
+    if (W.first_turn_pending && game.play_gameturn <= 1)
+    {
+        W.first_turn_pending = false;
         world_first_turn();
+    }
     if (dm_room.active && dm_room.loading) {
         for (int i = 0; i < dm_room.roster.count; ++i)
             for (int j = 0; j < i; ++j)
@@ -15552,6 +15706,7 @@ void world_level_end(void)
 {
     world_autosave_finish(); /* (an autosave still being written on its own thread is this world's) */
     memset(first_objective_box_at, 0, sizeof(first_objective_box_at)); /* (this world's: 2026-12-09, audit 07-1) */
+    SaveManager_SetWorldSlot(-1);
     SaveManager_DropSnapshot();
     nav_level_end(); /* the navigation mesh was this world's: init_navigation builds the next level's */
     abilities_spread = false; /* the next world (or a load) spreads them again */
@@ -15720,44 +15875,41 @@ TbBool world_keeper_rival(PlayerNumber plyr_idx, struct WorldKeeperRival *out)
 {
     if (!W.active || (plyr_idx < 0))
         return false;
-    for (int k = 0; k < W.keeper_count; k++)
+    const int k = keeper_in_slot(plyr_idx, true);
+    if (k < 0)
+        return false;
+    const struct WorldKeeper *wk = &W.keepers[k];
+    const struct KeeperRivalMemo *m = keeper_rival_memo_of(k);
+    if (!m->which)
+        return false;
+    if (out != NULL)
     {
-        const struct WorldKeeper *wk = &W.keepers[k];
-        if ((wk->slot != plyr_idx) || (wk->state == WKSt_Destroyed))
-            continue;
-        const struct KeeperRivalMemo *m = keeper_rival_memo_of(k);
-        if (!m->which)
-            return false;
-        if (out != NULL)
+        memset(out, 0, sizeof(*out));
+        out->index = k;
+        out->rival_index = keeper_index(&m->rival_id);
+        out->rival = PLAYER_NONE;
+        out->active = (wk->state == WKSt_Active);
+        if (out->rival_index >= 0)
         {
-            memset(out, 0, sizeof(*out));
-            out->index = k;
-            out->rival_index = keeper_index(&m->rival_id);
-            out->rival = PLAYER_NONE;
-            out->active = (wk->state == WKSt_Active);
-            if (out->rival_index >= 0)
-            {
-                const struct WorldKeeper *rk = &W.keepers[out->rival_index];
-                if ((rk->slot >= 0) && rk->set_up && (rk->state != WKSt_Destroyed))
-                    out->rival = rk->slot;
-                out->rival_active = (rk->state == WKSt_Active);
-            }
-            out->which = m->which;
-            out->field_kind = m->kind;
-            out->heart_x = wk->heart_x;
-            out->heart_y = wk->heart_y;
-            out->rival_heart_x = m->rival_hx;
-            out->rival_heart_y = m->rival_hy;
-            out->field_x = m->field_x;
-            out->field_y = m->field_y;
-            out->field_half = m->field_half;
-            out->field_width = m->field_width;
-            out->pair_cx = (m->which == 1) ? wk->id.start_cx : m->rival_id.start_cx;
-            out->pair_cy = (m->which == 1) ? wk->id.start_cy : m->rival_id.start_cy;
+            const struct WorldKeeper *rk = &W.keepers[out->rival_index];
+            if ((rk->slot >= 0) && rk->set_up && (rk->state != WKSt_Destroyed))
+                out->rival = rk->slot;
+            out->rival_active = (rk->state == WKSt_Active);
         }
-        return true;
+        out->which = m->which;
+        out->field_kind = m->kind;
+        out->heart_x = wk->heart_x;
+        out->heart_y = wk->heart_y;
+        out->rival_heart_x = m->rival_hx;
+        out->rival_heart_y = m->rival_hy;
+        out->field_x = m->field_x;
+        out->field_y = m->field_y;
+        out->field_half = m->field_half;
+        out->field_width = m->field_width;
+        out->pair_cx = (m->which == 1) ? wk->id.start_cx : m->rival_id.start_cx;
+        out->pair_cy = (m->which == 1) ? wk->id.start_cy : m->rival_id.start_cy;
     }
-    return false;
+    return true;
 }
 
 /* A partial garrison during streaming cannot certify the last death.
@@ -15788,31 +15940,28 @@ TbBool world_keeper_of_player(PlayerNumber plyr_idx, struct WorldKeeperInfo *out
 {
     if (!W.active)
         return false;
-    for (int k = 0; k < W.keeper_count; k++)
+    const int k = keeper_in_slot(plyr_idx, true);
+    if (k < 0)
+        return false;
+    const struct WorldKeeper *wk = &W.keepers[k];
+    if (out != NULL)
     {
-        const struct WorldKeeper *wk = &W.keepers[k];
-        if ((wk->slot != plyr_idx) || (wk->state == WKSt_Destroyed))
-            continue;
-        if (out != NULL)
-        {
-            out->index = k;
-            /* (splitmix64 of its start chunk and the world's seed) */
-            uint64_t h = (uint64_t)world_seed() ^ ((uint64_t)(uint32_t)wk->id.start_cx << 32) ^ (uint64_t)(uint32_t)wk->id.start_cy;
-            h += 0x9E3779B97F4A7C15ULL;
-            h = (h ^ (h >> 30)) * 0xBF58476D1CE4E5B9ULL;
-            h = (h ^ (h >> 27)) * 0x94D049BB133111EBULL;
-            h ^= h >> 31;
-            out->id_hash = (uint32_t)(h >> 32);
-            out->active = (wk->state == WKSt_Active);
-            out->set_up = (wk->set_up != 0);
-            out->heart_x = wk->heart_x;
-            out->heart_y = wk->heart_y;
-            out->threat_radius = wk->threat_radius;
-            out->days_alone = (keeper_alone_since[k] > 0) ? max(0L, world_day_number() - keeper_alone_since[k]) : 0;
-        }
-        return true;
+        out->index = k;
+        /* (splitmix64 of its start chunk and the world's seed) */
+        uint64_t h = (uint64_t)world_seed() ^ ((uint64_t)(uint32_t)wk->id.start_cx << 32) ^ (uint64_t)(uint32_t)wk->id.start_cy;
+        h += 0x9E3779B97F4A7C15ULL;
+        h = (h ^ (h >> 30)) * 0xBF58476D1CE4E5B9ULL;
+        h = (h ^ (h >> 27)) * 0x94D049BB133111EBULL;
+        h ^= h >> 31;
+        out->id_hash = (uint32_t)(h >> 32);
+        out->active = (wk->state == WKSt_Active);
+        out->set_up = (wk->set_up != 0);
+        out->heart_x = wk->heart_x;
+        out->heart_y = wk->heart_y;
+        out->threat_radius = wk->threat_radius;
+        out->days_alone = (keeper_alone_since[k] > 0) ? max(0L, world_day_number() - keeper_alone_since[k]) : 0;
     }
-    return false;
+    return true;
 }
 
 int world_portals_list(int64_t *x, int64_t *y, int *owner, int max_portals)
@@ -17543,6 +17692,7 @@ TbBool world_load_blob(const unsigned char *data, uint32_t len)
     {
         rec_get(&r, W.keepers, (uint32_t)(sizeof(struct WorldKeeper) * nk));
         W.keeper_count = (int)nk;
+        rebuild_keeper_slots();
     }
     {
         uint8_t low = 0;
@@ -17921,6 +18071,7 @@ TbBool world_load_blob(const unsigned char *data, uint32_t len)
         return false;
     }
     W.last_shift_turn = game.play_gameturn;
+    W.first_turn_pending = false; /* a loaded game already owns its resources */
     W.rebind_hearts = true;
     /* Older snapshots lack WID1. Reopening any of the same world's auto
      * saves must choose the same ID, including tagged copies of a seed. */

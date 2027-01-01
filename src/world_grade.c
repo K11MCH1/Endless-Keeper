@@ -89,7 +89,8 @@ void world_grade_server_turn(void)
         return;
     /* each keeper's own user (an unused user slot's player_id is 0 too: going by the users wrote player 0's biome from
        empty slots' cameras), and its view as the chunk streaming takes it (world_user_view_slab) */
-    for (PlayerNumber p = 0; p < PLAYERS_MAX; p++)
+    const int count = PLAYERS_COUNT; /* A nine-slot save still has a full-size view_biome array. */
+    for (PlayerNumber p = 0; p < count; p++)
     {
         const struct PlayerInfo *player = get_player(p);
         if (!player_exists(player))
@@ -126,7 +127,7 @@ void world_grade_current(struct WorldGrade *out)
     else if (netstate_is_client()) /* mp: server */
     {
         /* a joined game: the biome its server found under this keeper's view (view_biome) */
-        const int biome = (my_player_number < PLAYERS_MAX) ? (int)view_biome[my_player_number] - 1 : -1;
+        const int biome = (my_player_number < PLAYERS_COUNT) ? (int)view_biome[my_player_number] - 1 : -1;
         if (biome != grade_view_biome)
         {
             SYNCLOG("Colour grade: this joined game grades by %s (its server's biome under the view)",

@@ -23,6 +23,9 @@
 #include "bflib_basics.h"
 #include "bflib_fileio.h"
 #include "config.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <json.h>
 #include <json-dom.h>
 #include "post_inc.h"
@@ -45,15 +48,122 @@ static TbBool cache_held = false, held_cache_built = false;
 static ZPOS64_T held_entries = 0;
 static uLong held_comment_size = 0;
 
-void fastUnzHoldCache(void)
+/* One immutable sprite archive per load. Each minizip handle, including
+ * the PNG workers, gets a private cursor. This avoids a seek and many
+ * tiny file reads per PNG. Large files and allocation failures use stdio. */
+static struct {
+    unsigned char *bytes;
+    size_t size;
+    char path[PATH_MAX];
+} held_zip;
+
+static voidpf ZCALLBACK sprite_open(voidpf opaque, const void *name, int mode)
+{
+    (void)opaque;
+    (void)name;
+    if ((mode & ZLIB_FILEFUNC_MODE_READWRITEFILTER) != ZLIB_FILEFUNC_MODE_READ)
+        return NULL;
+    return calloc(1, sizeof(size_t));
+}
+
+static uLong ZCALLBACK sprite_read(voidpf opaque, voidpf stream, void *buf, uLong size)
+{
+    (void)opaque;
+    size_t *pos = stream;
+    size_t left = held_zip.size - *pos;
+    if (size > left) size = (uLong)left;
+    if (size) memcpy(buf, held_zip.bytes + *pos, size);
+    *pos += size;
+    return size;
+}
+
+static ZPOS64_T ZCALLBACK sprite_tell(voidpf opaque, voidpf stream)
+{
+    (void)opaque;
+    return *(size_t *)stream;
+}
+
+static long ZCALLBACK sprite_seek(voidpf opaque, voidpf stream, ZPOS64_T offset, int origin)
+{
+    (void)opaque;
+    size_t *pos = stream, base;
+    switch (origin) {
+    case ZLIB_FILEFUNC_SEEK_SET: base = 0; break;
+    case ZLIB_FILEFUNC_SEEK_CUR: base = *pos; break;
+    case ZLIB_FILEFUNC_SEEK_END: base = held_zip.size; break;
+    default: return -1;
+    }
+    if (offset <= held_zip.size - base)
+        *pos = base + (size_t)offset;
+    else if ((ZPOS64_T)0 - offset <= base)
+        *pos = base - (size_t)((ZPOS64_T)0 - offset);
+    else
+        return -1;
+    return 0;
+}
+
+static int ZCALLBACK sprite_close(voidpf opaque, voidpf stream)
+{
+    (void)opaque;
+    free(stream);
+    return 0;
+}
+
+static int ZCALLBACK sprite_error(voidpf opaque, voidpf stream)
+{
+    (void)opaque;
+    (void)stream;
+    return 0;
+}
+
+const unsigned char *fastUnzHeldBytes(const char *path, size_t *size)
+{
+    if (!held_zip.bytes || strcmp(path, held_zip.path) != 0) return NULL;
+    *size = held_zip.size;
+    return held_zip.bytes;
+}
+
+unzFile fastUnzOpen(const char *path)
+{
+    if (!held_zip.bytes || strcmp(path, held_zip.path) != 0)
+        return unzOpen(path);
+    zlib_filefunc64_def io = {0};
+    io.zopen64_file = sprite_open;
+    io.zread_file = sprite_read;
+    io.ztell64_file = sprite_tell;
+    io.zseek64_file = sprite_seek;
+    io.zclose_file = sprite_close;
+    io.zerror_file = sprite_error;
+    return unzOpen2_64(path, &io);
+}
+
+void fastUnzHoldCache(const char *path)
 {
     fastUnzReleaseCache();
     cache_held = true;
+    const char *enable = getenv("KFX_FRAME_CACHE");
+    if ((enable && !atoi(enable)) || strlen(path) >= sizeof(held_zip.path)) return;
+    FILE *file = fopen(path, "rb");
+    if (!file) return;
+    long len = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
+    if (len > 0 && len <= 24L * 1024 * 1024 && fseek(file, 0, SEEK_SET) == 0) {
+        unsigned char *bytes = malloc((size_t)len);
+        if (bytes && fread(bytes, 1, (size_t)len, file) == (size_t)len && fgetc(file) == EOF && !ferror(file)) {
+            held_zip.bytes = bytes;
+            held_zip.size = (size_t)len;
+            strcpy(held_zip.path, path);
+        } else {
+            free(bytes);
+        }
+    }
+    fclose(file);
 }
 
 void fastUnzReleaseCache(void)
 {
     cache_held = false;
+    free(held_zip.bytes);
+    held_zip.bytes = NULL;
     if (held_cache_built)
     {
         held_cache_built = false;
@@ -61,21 +171,26 @@ void fastUnzReleaseCache(void)
     }
 }
 
-int fastUnzLocateFile(unzFile zip, const char *szFileName, int iCaseSensitivity)
+int fastUnzGetFilePos(const char *szFileName, unz64_file_pos *file_pos)
 {
-    //return unzLocateFile(file, szFileName, iCaseSensitivity);
     char seek_for[PATH_MAX];
-    strncpy(seek_for, szFileName, PATH_MAX - 1);
-    seek_for[PATH_MAX - 1] = '\0';
+    size_t len = strlen(szFileName);
+    if (len >= sizeof(seek_for)) return UNZ_END_OF_LIST_OF_FILE;
+    memcpy(seek_for, szFileName, len + 1);
     make_lowercase(seek_for);
     VALUE *rec = value_dict_get(zip_cache, seek_for);
     if (rec == NULL)
         return UNZ_END_OF_LIST_OF_FILE;
-    unz64_file_pos file_pos = {
-            .pos_in_zip_directory = value_int64(value_array_get(rec, 0)),
-            .num_of_file = value_int64(value_array_get(rec, 1))
-    };
-    return unzGoToFilePos64(zip, &file_pos);
+    file_pos->pos_in_zip_directory = value_int64(value_array_get(rec, 0));
+    file_pos->num_of_file = value_int64(value_array_get(rec, 1));
+    return UNZ_OK;
+}
+
+int fastUnzLocateFile(unzFile zip, const char *szFileName, int iCaseSensitivity)
+{
+    unz64_file_pos file_pos;
+    int err = fastUnzGetFilePos(szFileName, &file_pos);
+    return err == UNZ_OK ? unzGoToFilePos64(zip, &file_pos) : err;
 }
 
 /*
@@ -111,6 +226,7 @@ int fastUnzConstructCache(unzFile zip)
         {
             continue;
         }
+        szCurrentFileName[sizeof(szCurrentFileName) - 1] = 0;
         make_lowercase(szCurrentFileName);
 
         unz64_file_pos file_pos;

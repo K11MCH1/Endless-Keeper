@@ -1798,7 +1798,45 @@ static void fm_paint_el(struct UiCanvas *c, const struct UmStyle *st, const stru
     }
 }
 
-/** The page (or the main menu's buttons) on one canvas, painted again when anything on it changes. */
+/* A newly claimed spot may already have been assigned to that player in
+ * the preview. In that case only its numbered pin changes. Recompute the
+ * projected seats only when an input to dm_preview_layout has changed. */
+static uint32_t fm_hash_dm_map(uint32_t h)
+{
+    static struct DmBoard board;
+    static struct DmArena layout;
+    static uint32_t board_version;
+    static int previous_count = -1;
+    static uint8_t spots[DmMaxRealms];
+    const struct DmRoster *r = &dm_room.roster;
+    const int count = min(r->count, DmMaxRealms);
+    TbBool changed = count != previous_count;
+    if (memcmp(&board, &dm_room.board, sizeof(board))) {
+        board = dm_room.board;
+        ++board_version;
+        changed = true;
+    }
+    for (int j = 0; j < count; ++j) {
+        const struct DmMember *member = &r->member[j];
+        if (spots[j] != member->spot) {
+            spots[j] = member->spot;
+            changed = true;
+        }
+        /* The ordered colours determine the shade of every repeated colour. */
+        h = fm_hash_add(h, &member->colour, sizeof(member->colour));
+    }
+    if (changed) {
+        previous_count = count;
+        if (!dm_preview_layout(&layout))
+            memset(&layout, 0, sizeof(layout));
+    }
+    h = fm_hash_add(h, &board_version, sizeof(board_version));
+    h = fm_hash_add(h, &r->count, sizeof(r->count));
+    h = fm_hash_add(h, &layout, sizeof(layout));
+    return fm_hash_add(h, &dm_room.detailed, sizeof(dm_room.detailed));
+}
+
+/** One transparent canvas. Repaint intersecting elements in their original z order. */
 static void fm_paint(const struct FmPage *p)
 {
     if (p->n <= 0)
@@ -1819,10 +1857,12 @@ static void fm_paint(const struct FmPage *p)
     const int cw = x1 - x0, ch = y1 - y0;
     if ((cw <= 0) || (ch <= 0))
         return;
-    uint32_t h = 2166136261u;
-    h = fm_hash_add(h, &p->page, sizeof(p->page));
+    _Static_assert(FM_ELS <= UM_PARTS, "Each page element needs a dirty rectangle");
+    struct UmPart parts[FM_ELS];
+    int count = 0;
     for (int i = 0; i < p->n; i++)
     {
+        uint32_t h = 2166136261u;
         const struct FmEl *e = &p->el[i];
         const int state = fm_el_state(p, e);
         const TbBool typing = (e->kind == FmK_Input) && fm_el_typing(e);
@@ -1830,10 +1870,12 @@ static void fm_paint(const struct FmPage *p)
         h = fm_hash_add(h, e, offsetof(struct FmEl, text));
         h = fm_hash_add(h, &state, sizeof(state));
         h = fm_hash_add(h, &caret, sizeof(caret));
-        if (e->kind == FmK_DmMap) {
-            h = fm_hash_add(h, &dm_room.roster, sizeof(dm_room.roster));
-            h = fm_hash_add(h, &dm_room.detailed, sizeof(dm_room.detailed));
+        if (e->kind == FmK_DmMap || e->kind == FmK_DmCard) {
+            const TbBool reveal = dm_resources_shown(&dm_room.rules);
+            h = fm_hash_add(h,&reveal,sizeof(reveal));
         }
+        if (e->kind == FmK_DmMap)
+            h = fm_hash_dm_map(h);
         if (dm.picker.open && e->id == FmI_DmRole)
             h = fm_hash_add(h,&dm.picker.reverse,sizeof(dm.picker.reverse));
         if (e->kind == FmK_DmCard) {
@@ -1842,17 +1884,69 @@ static void fm_paint(const struct FmPage *p)
         }
         h = fm_hash_str(h, e->text);
         h = fm_hash_str(h, e->text2);
+        if (e->kind == FmK_DmPin)
+            h = fm_hash_add(h, dm_colour(e->style), sizeof(dm.swatches[0]));
+        if (e->kind == FmK_DmCell) {
+            /* Include the same extra data as dm_cell. A progress packet or
+             * a spot assignment does not change the four cells of a row. */
+            if (e->style >= DmCell_Swatch)
+                h = fm_hash_add(h, dm_colour(DmSeatBase+e->style-DmCell_Swatch), sizeof(dm.swatches[0]));
+            if (e->id >= FmI_Slot && e->id < FmI_Pin && (e->id-FmI_Slot)%4 == 0) {
+                const int seat = dm_slot((e->id-FmI_Slot)/4);
+                const struct DmMember *member = seat >= 0 ? &dm_room.roster.member[seat] : NULL;
+                const uint8_t status = member ? 1 + !!member->ready + 2*!!member->bot : 0;
+                h = fm_hash_add(h, &status, sizeof(status));
+            }
+        }
+        if (dm.home && e->id == FmI_DmSize)
+            h ^= um_hash("%d %d %d",dm.slider_side,dm_room.board.side,dm.picker.view);
+        float room = dm.home ? fmaxf(6*dm_corner(),m) : m;
+        /* Include the glow and press offset in the old and new dirty bounds.
+           Ready and the lobby cells use their own scale in dm_cell. */
+        if (!flat && e->kind == FmK_Button && e->style == UmB_Primary)
+            room = fmaxf(room,35*p->u);
+        if (!flat && e->kind == FmK_DmCell && e->id) {
+            const float scale = e->id == FmI_Ready ? e->px/21 : fmaxf(.4f,(e->r.y1-e->r.y0)/26);
+            room = fmaxf(room,(e->id == FmI_Ready || e->style == DmCell_Own ? 35 : 19)*scale);
+        }
+        um_part(parts,&count,1,0,e->r.x0-x0,e->r.y0-y0,e->r.x1-e->r.x0,e->r.y1-e->r.y0,room,h);
     }
     char key[96];
-    snprintf(key, sizeof(key), "%08x %d %d %d %d %d %.4f", (unsigned)h, x0, y0, cw, ch, (int)flat, (double)p->u);
+    snprintf(key, sizeof(key), "%d %d %d %d %d %d %.4f", p->page, x0, y0, cw, ch, (int)dm.home, (double)p->u);
     fm_host.name = "front_main";
     fm_host.slot = UmSl_Menu;
-    if (um_host_begin(&fm_host, cw, ch, key))
+    const TbBool full = um_host_begin(&fm_host, cw, ch, key);
+    if (fm_host.canvas.w != cw || fm_host.canvas.h != ch)
+        return;
+    struct UmRegions regions;
+    const int changed = um_host_overlay_parts(&fm_host, parts, count, full, &regions);
+    for (int j = 0; j < changed; ++j)
     {
-        const unsigned long t0 = (unsigned long)LbTimerClock();
-        for (int i = 0; i < p->n; i++)
-            fm_paint_el(&fm_host.canvas, &st, p, &p->el[i], (float)x0, (float)y0);
-        um_host_painted(&fm_host, t0);
+        const int *d = regions.box[j];
+        ui_canvas_clip(&fm_host.canvas, d[0], d[1], d[2], d[3]);
+        for (int i = 0; i < p->n; i++) {
+            const struct UmPart *b = &parts[i];
+            if (b->x1 > d[0] && b->x0 < d[2] && b->y1 > d[1] && b->y0 < d[3])
+                fm_paint_el(&fm_host.canvas, &st, p, &p->el[i], (float)x0, (float)y0);
+        }
+    }
+    if (changed) {
+        um_host_parts_end(&fm_host);
+        um_host_painted(&fm_host, 0);
+        if (getenv("KFX_UI_REPAINT_CHECK")) {
+            /* Compare against this exact page, including its current map and
+               animation state. A different run can have different content. */
+            struct UiCanvas check = {0};
+            if (ui_canvas_size(&check, cw, ch)) {
+                for (int i = 0; i < p->n; ++i)
+                    fm_paint_el(&check, &st, p, &p->el[i], (float)x0, (float)y0);
+                if (memcmp(check.px, fm_host.canvas.px, (size_t)cw * ch * 4))
+                    ERRORLOG("Molten repaint differs on page %d, %d regions", p->page, changed);
+                else
+                    SYNCLOG("Molten repaint matches page %d, %d regions", p->page, changed);
+                ui_canvas_free(&check);
+            }
+        }
     }
     um_host_show(&fm_host, x0, y0);
 }
@@ -1966,28 +2060,11 @@ void front_main_pointer_picture(const struct TbSprite *spr)
             FM_CURSOR_UNITS_W);
 }
 
-/** One pixel of the title at (fx, fy) in its own pixels, smoothly (premultiplied). */
-static void fm_title_sample(float fx, float fy, float out[4])
-{
-    const int sw = fm_title_w, sh = fm_title_h;
-    fx = fminf(fmaxf(fx, 0.0f), (float)(sw - 1));
-    fy = fminf(fmaxf(fy, 0.0f), (float)(sh - 1));
-    const int ix = (int)fx, iy = (int)fy;
-    const int jx = min(ix + 1, sw - 1), jy = min(iy + 1, sh - 1);
-    const float ax = fx - (float)ix, ay = fy - (float)iy;
-    const unsigned char *p00 = fm_title_px + ((size_t)iy * sw + ix) * 4, *p10 = fm_title_px + ((size_t)iy * sw + jx) * 4;
-    const unsigned char *p01 = fm_title_px + ((size_t)jy * sw + ix) * 4, *p11 = fm_title_px + ((size_t)jy * sw + jx) * 4;
-    for (int k = 0; k < 4; k++)
-    {
-        const float top = (float)p00[k] + ((float)p10[k] - (float)p00[k]) * ax;
-        const float bot = (float)p01[k] + ((float)p11[k] - (float)p01[k]) * ax;
-        out[k] = top + (bot - top) * ay;
-    }
-}
+#include "front_title.inc"
 
 /** The launcher's title in the top right: scaled smoothly on the CPU to its size on this screen (sampled several
  *  times a pixel when smaller), with a soft dark shadow down and to the right as the launcher shows it. */
-static void fm_paint_title(const struct FmPage *p)
+static void fm_paint_title(const struct FmPage *p, TbBool show)
 {
     const int tw = (int)floorf(p->title.x1 - p->title.x0 + 0.5f), th = (int)floorf(p->title.y1 - p->title.y0 + 0.5f);
     if ((tw < 8) || (th < 4) || !fm_title_load())
@@ -2005,92 +2082,11 @@ static void fm_paint_title(const struct FmPage *p)
     {
         const unsigned long t0 = (unsigned long)LbTimerClock();
         struct UiCanvas *c = &fm_title_host.canvas;
-        float *title = (float *)malloc((size_t)tw * th * 4 * sizeof(float));
-        float *shade = (float *)calloc((size_t)cw * ch, sizeof(float));
-        float *tmp = (float *)calloc((size_t)cw * ch, sizeof(float));
-        if ((title != NULL) && (shade != NULL) && (tmp != NULL))
-        {
-            const float sx = (float)fm_title_w / (float)tw, sy = (float)fm_title_h / (float)th;
-            const int kx = max(1, (int)ceilf(sx)), ky = max(1, (int)ceilf(sy));
-            const float inv = 1.0f / (float)(kx * ky);
-            for (int y = 0; y < th; y++)
-            {
-                for (int x = 0; x < tw; x++)
-                {
-                    float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f}, smp[4];
-                    for (int j = 0; j < ky; j++)
-                    {
-                        for (int i = 0; i < kx; i++)
-                        {
-                            fm_title_sample(((float)x + ((float)i + 0.5f) / (float)kx) * sx - 0.5f,
-                                ((float)y + ((float)j + 0.5f) / (float)ky) * sy - 0.5f, smp);
-                            acc[0] += smp[0]; acc[1] += smp[1]; acc[2] += smp[2]; acc[3] += smp[3];
-                        }
-                    }
-                    float *o = title + ((size_t)y * tw + x) * 4;
-                    o[0] = acc[0] * inv; o[1] = acc[1] * inv; o[2] = acc[2] * inv; o[3] = acc[3] * inv;
-                    shade[(size_t)(y + dy) * cw + (x + dx)] = o[3] / 255.0f;
-                }
-            }
-            if (!flat)
-            {
-                /* the shadow softened: a box blur across, then down */
-                for (int y = 0; y < ch; y++)
-                {
-                    for (int x = 0; x < cw; x++)
-                    {
-                        float s = 0.0f;
-                        for (int k = -r; k <= r; k++)
-                        {
-                            const int xx = x + k;
-                            if ((xx >= 0) && (xx < cw))
-                                s += shade[(size_t)y * cw + xx];
-                        }
-                        tmp[(size_t)y * cw + x] = s / (float)(2 * r + 1);
-                    }
-                }
-                for (int y = 0; y < ch; y++)
-                {
-                    for (int x = 0; x < cw; x++)
-                    {
-                        float s = 0.0f;
-                        for (int k = -r; k <= r; k++)
-                        {
-                            const int yy = y + k;
-                            if ((yy >= 0) && (yy < ch))
-                                s += tmp[(size_t)yy * cw + x];
-                        }
-                        shade[(size_t)y * cw + x] = s / (float)(2 * r + 1);
-                    }
-                }
-            }
-            for (int y = 0; y < ch; y++)
-            {
-                for (int x = 0; x < cw; x++)
-                {
-                    const float sa = flat ? 0.0f : shade[(size_t)y * cw + x] * 0.62f * 255.0f;
-                    float t[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-                    if ((x < tw) && (y < th))
-                    {
-                        const float *o = title + ((size_t)y * tw + x) * 4;
-                        t[0] = o[0]; t[1] = o[1]; t[2] = o[2]; t[3] = o[3];
-                    }
-                    /* the title over its shadow (premultiplied: the shadow is black) */
-                    const float a = t[3] + sa * (1.0f - t[3] / 255.0f);
-                    unsigned char *d = c->px + ((size_t)y * c->w + x) * 4;
-                    d[0] = (unsigned char)fminf(255.0f, t[0] + 0.5f);
-                    d[1] = (unsigned char)fminf(255.0f, t[1] + 0.5f);
-                    d[2] = (unsigned char)fminf(255.0f, t[2] + 0.5f);
-                    d[3] = (unsigned char)fminf(255.0f, a + 0.5f);
-                }
-            }
-        }
-        free(title);
-        free(shade);
-        free(tmp);
+        fm_render_title(c, tw, th, dx, dy, r, flat);
         um_host_painted(&fm_title_host, t0);
     }
-    um_host_show(&fm_title_host, (int)floorf(p->title.x0 + 0.5f), (int)floorf(p->title.y0 + 0.5f));
+    if (show)
+        um_host_show(&fm_title_host, (int)floorf(p->title.x0 + 0.5f), (int)floorf(p->title.y0 + 0.5f));
 }
 
 /* The menus' music. The user, 2026-12-08: "make keeper02.ogg, keeper04.ogg and keeper05.ogg play randomly when
@@ -2154,6 +2150,15 @@ void front_main_music_leave(void)
     stop_music(true);
 }
 
+void front_main_prepare_title(void)
+{
+    if (fm_page_of(frontend_menu_state) == FmP_Main && front_main_modern())
+    {
+        fm_changed();
+        fm_paint_title(fm_page(), false);
+    }
+}
+
 TbBool front_main_holding(void)
 {
     return front_main_modern() && front_main_family(frontend_menu_state) && world_curtain_picture_ready() &&
@@ -2199,7 +2204,7 @@ void front_main_draw(void)
         fm_changed();
         const struct FmPage *p = fm_page();
         if (page == FmP_Main)
-            fm_paint_title(p);
+            fm_paint_title(p, true);
         if (front_main_modern())
             fm_paint(p);
         else

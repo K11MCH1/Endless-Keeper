@@ -23,36 +23,38 @@
 
 #include "post_inc.h"
 
+// Level setup can continue with a DK script if the global Lua file was missing.
+static TbBool push_lua_trigger(lua_State *L, const char *name)
+{
+    if (L == NULL)
+        return false;
+    lua_getglobal(L, name);
+    if (lua_isfunction(L, -1))
+        return true;
+    lua_pop(L, 1);
+    return false;
+}
+
 void lua_on_dungeon_destroyed(PlayerNumber plyr_idx)
 {
 	SYNCDBG(6,"Starting");
-	lua_getglobal(Lvl_script, "OnDungeonDestroyed");
-	if (lua_isfunction(Lvl_script, -1))
+	if (push_lua_trigger(Lvl_script, "OnDungeonDestroyed"))
 	{
 		lua_pushPlayer(Lvl_script, plyr_idx);
 		// the 1 there is the number of arguments, so the number of push lines above
 		CheckLua(Lvl_script, lua_pcall(Lvl_script, 1, 0, 0),"OnDungeonDestroyed");
-	}
-	else
-	{
-		lua_pop(Lvl_script, 1);
 	}
 }
 
 void lua_on_chatmsg(PlayerNumber plyr_idx, char *msg)
 {
 	SYNCDBG(6,"Starting");
-	lua_getglobal(Lvl_script, "OnChatMsg");
-	if (lua_isfunction(Lvl_script, -1))
+	if (push_lua_trigger(Lvl_script, "OnChatMsg"))
 	{
 		lua_pushPlayer(Lvl_script, plyr_idx);
 		lua_pushstring(Lvl_script, msg);
 
 		CheckLua(Lvl_script, lua_pcall(Lvl_script, 2, 0, 0),"OnChatMsg");
-	}
-	else
-	{
-		lua_pop(Lvl_script, 1);
 	}
 }
 
@@ -67,14 +69,9 @@ static void lua_on_start_for_mod(lua_State* L, const struct ModConfigItem *mod_i
     if (strpbrk(mod_item->name, " -") != NULL)
         return;
 
-    lua_getglobal(L, call_name);
-    if (lua_isfunction(L, -1))
+    if (push_lua_trigger(L, call_name))
     {
         CheckLua(L, lua_pcall(L, 0, 0, 0), call_name);
-    }
-    else
-    {
-        lua_pop(L, 1);
     }
 }
 
@@ -97,14 +94,9 @@ void lua_on_game_start()
 		lua_on_start_for_mod_list(Lvl_script, mods_conf.after_base_item, mods_conf.after_base_cnt);
 	}
 
-	lua_getglobal(Lvl_script, "OnCampaignGameStart");
-	if (lua_isfunction(Lvl_script, -1))
+	if (push_lua_trigger(Lvl_script, "OnCampaignGameStart"))
 	{
 		CheckLua(Lvl_script, lua_pcall(Lvl_script, 0, 0, 0),"OnCampaignGameStart");
-	}
-	else
-	{
-		lua_pop(Lvl_script, 1);
 	}
 
 	if (mods_conf.after_campaign_cnt > 0)
@@ -112,14 +104,9 @@ void lua_on_game_start()
 		lua_on_start_for_mod_list(Lvl_script, mods_conf.after_campaign_item, mods_conf.after_campaign_cnt);
 	}
 
-	lua_getglobal(Lvl_script, "OnGameStart");
-	if (lua_isfunction(Lvl_script, -1))
+	if (push_lua_trigger(Lvl_script, "OnGameStart"))
 	{
 		CheckLua(Lvl_script, lua_pcall(Lvl_script, 0, 0, 0),"OnGameStart");
-	}
-	else
-	{
-		lua_pop(Lvl_script, 1);
 	}
 
 	if (mods_conf.after_map_cnt > 0)
@@ -131,14 +118,9 @@ void lua_on_game_start()
 void lua_on_game_tick()
 {
 	SYNCDBG(6,"Starting");
-	lua_getglobal(Lvl_script, "OnGameTick");
-	if (lua_isfunction(Lvl_script, -1))
+	if (push_lua_trigger(Lvl_script, "OnGameTick"))
 	{
 		CheckLua(Lvl_script, lua_pcall(Lvl_script, 0, 0, 0), "OnGameTick");
-	}
-	else
-	{
-		lua_pop(Lvl_script, 1);
 	}
 }
 
@@ -146,8 +128,7 @@ void lua_on_power_cast(PlayerNumber plyr_idx, PowerKind pwkind,
     unsigned short splevel, MapSubtlCoord stl_x, MapSubtlCoord stl_y, struct Thing *thing)
 	{
 	SYNCDBG(6,"Starting");
-	lua_getglobal(Lvl_script, "OnPowerCast");
-	if (lua_isfunction(Lvl_script, -1))
+	if (push_lua_trigger(Lvl_script, "OnPowerCast"))
 	{
 		lua_pushstring(Lvl_script,get_conf_parameter_text(power_desc,pwkind));
 		lua_pushPlayer(Lvl_script, plyr_idx);
@@ -158,17 +139,12 @@ void lua_on_power_cast(PlayerNumber plyr_idx, PowerKind pwkind,
 
 		CheckLua(Lvl_script, lua_pcall(Lvl_script, 6, 0, 0),"OnPowerCast");
 	}
-	else
-	{
-		lua_pop(Lvl_script, 1);
-	}
 }
 
 void lua_on_special_box_activate(PlayerNumber plyr_idx, struct Thing *cratetng)
 {
 	SYNCDBG(6,"Starting");
-	lua_getglobal(Lvl_script, "OnSpecialActivated");
-	if (lua_isfunction(Lvl_script, -1))
+	if (push_lua_trigger(Lvl_script, "OnSpecialActivated"))
 	{
 		lua_pushPlayer(Lvl_script, plyr_idx);
 		lua_pushThing(Lvl_script, cratetng);
@@ -176,84 +152,57 @@ void lua_on_special_box_activate(PlayerNumber plyr_idx, struct Thing *cratetng)
 
 		CheckLua(Lvl_script, lua_pcall(Lvl_script, 3, 0, 0),"OnSpecialActivated");
 	}
-	else
-	{
-		lua_pop(Lvl_script, 1);
-	}
 }
 
 void lua_on_trap_placed(struct Thing *traptng)
 {
 	SYNCDBG(6,"Starting");
-	lua_getglobal(Lvl_script, "OnTrapPlaced");
-	if (lua_isfunction(Lvl_script, -1))
+	if (push_lua_trigger(Lvl_script, "OnTrapPlaced"))
 	{
 		lua_pushThing(Lvl_script, traptng);
 
 		CheckLua(Lvl_script, lua_pcall(Lvl_script, 1, 0, 0),"OnTrapPlaced");
-	}
-	else
-	{
-		lua_pop(Lvl_script, 1);
 	}
 }
 
 void lua_on_creature_death(struct Thing *crtng)
 {
 	SYNCDBG(6,"Starting");
-	lua_getglobal(Lvl_script, "OnCreatureDeath");
-	if (lua_isfunction(Lvl_script, -1))
+	if (push_lua_trigger(Lvl_script, "OnCreatureDeath"))
 	{
 		lua_pushThing(Lvl_script, crtng);
 
 		CheckLua(Lvl_script, lua_pcall(Lvl_script, 1, 0, 0),"OnCreatureDeath");
-	}
-	else
-	{
-		lua_pop(Lvl_script, 1);
 	}
 }
 
 void lua_on_object_destroyed(struct Thing* objtng)
 {
     SYNCDBG(6, "Starting");
-    lua_getglobal(Lvl_script, "OnObjectDestroyed");
-    if (lua_isfunction(Lvl_script, -1))
+    if (push_lua_trigger(Lvl_script, "OnObjectDestroyed"))
     {
         lua_pushThing(Lvl_script, objtng);
 
         CheckLua(Lvl_script, lua_pcall(Lvl_script, 1, 0, 0), "OnObjectDestroyed");
-    }
-    else
-    {
-        lua_pop(Lvl_script, 1);
     }
 }
 
 void lua_on_creature_rebirth(struct Thing* crtng)
 {
     SYNCDBG(6, "Starting");
-    lua_getglobal(Lvl_script, "OnCreatureRebirth");
-    if (lua_isfunction(Lvl_script, -1))
+    if (push_lua_trigger(Lvl_script, "OnCreatureRebirth"))
     {
         lua_pushThing(Lvl_script, crtng);
         CheckLua(Lvl_script, lua_pcall(Lvl_script, 1, 0, 0), "OnCreatureRebirth");
-    }
-    else
-    {
-        lua_pop(Lvl_script, 1);
     }
 }
 
 void lua_on_creature_fell_into_abyss(struct Thing *crtng)
 {
     SYNCDBG(6, "Starting");
-    lua_getglobal(Lvl_script, "OnCreatureFellIntoAbyss");
-    if (lua_isfunction(Lvl_script, -1)) {
+    if (push_lua_trigger(Lvl_script, "OnCreatureFellIntoAbyss")) {
         lua_pushThing(Lvl_script, crtng);
         CheckLua(Lvl_script, lua_pcall(Lvl_script, 1, 0, 0), "OnCreatureFellIntoAbyss");
-    } else {
-        lua_pop(Lvl_script, 1);
     }
 }
 
@@ -261,8 +210,7 @@ void lua_on_creature_fell_into_abyss(struct Thing *crtng)
 void lua_on_apply_damage_to_thing(struct Thing *thing, HitPoints dmg, PlayerNumber dealing_plyr_idx)
 {
 	SYNCDBG(6,"Starting");
-	lua_getglobal(Lvl_script, "OnApplyDamage");
-	if (lua_isfunction(Lvl_script, -1))
+	if (push_lua_trigger(Lvl_script, "OnApplyDamage"))
 	{
 		lua_pushThing(Lvl_script, thing);
 		lua_pushinteger(Lvl_script, dmg);
@@ -270,56 +218,37 @@ void lua_on_apply_damage_to_thing(struct Thing *thing, HitPoints dmg, PlayerNumb
 
 		CheckLua(Lvl_script, lua_pcall(Lvl_script, 3, 0, 0),"OnApplyDamage");
 	}
-	else
-	{
-		lua_pop(Lvl_script, 1);
-	}
 }
 
 void lua_on_level_up(struct Thing *thing)
 {
 	SYNCDBG(6,"Starting");
-	lua_getglobal(Lvl_script, "OnLevelUp");
-	if (lua_isfunction(Lvl_script, -1))
+	if (push_lua_trigger(Lvl_script, "OnLevelUp"))
 	{
 		lua_pushThing(Lvl_script, thing);
 		CheckLua(Lvl_script, lua_pcall(Lvl_script, 1, 0, 0),"OnLevelUp");
-	}
-	else
-	{
-		lua_pop(Lvl_script, 1);
 	}
 }
 
 void lua_on_pick_up(struct Thing* thing, PlayerNumber plyr_idx)
 {
     SYNCDBG(6, "Starting");
-    lua_getglobal(Lvl_script, "OnPickUp");
-    if (lua_isfunction(Lvl_script, -1))
+    if (push_lua_trigger(Lvl_script, "OnPickUp"))
     {
         lua_pushThing(Lvl_script, thing);
         lua_pushPlayer(Lvl_script, plyr_idx);
         CheckLua(Lvl_script, lua_pcall(Lvl_script, 2, 0, 0), "OnPickUp");
-    }
-    else
-    {
-        lua_pop(Lvl_script, 1);
     }
 }
 
 void lua_on_slap(struct Thing* thing,PlayerNumber plyr_idx)
 {
     SYNCDBG(6, "Starting");
-    lua_getglobal(Lvl_script, "OnSlap");
-    if (lua_isfunction(Lvl_script, -1))
+    if (push_lua_trigger(Lvl_script, "OnSlap"))
     {
         lua_pushThing(Lvl_script, thing);
         lua_pushPlayer(Lvl_script, plyr_idx);
         CheckLua(Lvl_script, lua_pcall(Lvl_script, 2, 0, 0), "OnSlap");
-    }
-    else
-    {
-        lua_pop(Lvl_script, 1);
     }
 }
 
@@ -327,16 +256,11 @@ void lua_on_slap(struct Thing* thing,PlayerNumber plyr_idx)
 void lua_on_slab_kind_change(MapSlabCoord slb_x, MapSlabCoord slb_y, SlabKind old_slab)
 {
 	SYNCDBG(6,"Starting");
-	lua_getglobal(Lvl_script, "OnSlabKindChange");
-	if (lua_isfunction(Lvl_script, -1))
+	if (push_lua_trigger(Lvl_script, "OnSlabKindChange"))
 	{
 		lua_pushSlab(Lvl_script, slb_x, slb_y);
 		lua_pushstring(Lvl_script, get_conf_parameter_text(slab_desc, old_slab));  // "DIRT", "PRETTY_PATH", etc.
 		CheckLua(Lvl_script, lua_pcall(Lvl_script, 2, 0, 0),"OnSlabKindChange");
-	}
-	else
-	{
-		lua_pop(Lvl_script, 1);
 	}
 }
 
@@ -344,16 +268,11 @@ void lua_on_slab_kind_change(MapSlabCoord slb_x, MapSlabCoord slb_y, SlabKind ol
 void lua_on_slab_owner_change(MapSlabCoord slb_x, MapSlabCoord slb_y, PlayerNumber old_owner)
 {
 	SYNCDBG(6,"Starting");
-	lua_getglobal(Lvl_script, "OnSlabOwnerChange");
-	if (lua_isfunction(Lvl_script, -1))
+	if (push_lua_trigger(Lvl_script, "OnSlabOwnerChange"))
 	{
 		lua_pushSlab(Lvl_script, slb_x, slb_y);
 		lua_pushPlayer(Lvl_script, old_owner);
 		CheckLua(Lvl_script, lua_pcall(Lvl_script, 2, 0, 0),"OnSlabOwnerChange");
-	}
-	else
-	{
-		lua_pop(Lvl_script, 1);
 	}
 }
 
@@ -361,25 +280,18 @@ void lua_on_slab_owner_change(MapSlabCoord slb_x, MapSlabCoord slb_y, PlayerNumb
 void lua_on_room_owner_change(struct Room *room, PlayerNumber old_owner)
 {
 	SYNCDBG(6,"Starting");
-	lua_getglobal(Lvl_script, "OnRoomOwnerChange");
-	if (lua_isfunction(Lvl_script, -1))
+	if (push_lua_trigger(Lvl_script, "OnRoomOwnerChange"))
 	{
 		lua_pushRoom(Lvl_script, room);
 		lua_pushPlayer(Lvl_script, old_owner);
 		CheckLua(Lvl_script, lua_pcall(Lvl_script, 2, 0, 0),"OnRoomOwnerChange");
-	}
-	else
-	{
-		lua_pop(Lvl_script, 1);
 	}
 }
 
 void lua_on_shot_hit(struct Thing *shot, struct Thing *shooter, struct Thing *target, MapSubtlCoord next_stl_x, MapSubtlCoord next_stl_y, bool rebound_hit)
 {
 	SYNCDBG(6,"Starting");
-	lua_getglobal(Lvl_script, "OnShotHit");
-	
-	if (lua_isfunction(Lvl_script, -1))
+	if (push_lua_trigger(Lvl_script, "OnShotHit"))
 	{
 		lua_pushThing(Lvl_script, shot);
 		lua_pushThing(Lvl_script, shooter);
@@ -390,8 +302,4 @@ void lua_on_shot_hit(struct Thing *shot, struct Thing *shooter, struct Thing *ta
 
 		CheckLua(Lvl_script, lua_pcall(Lvl_script, 6, 0, 0),"OnShotHit");
 	}
-	else
-	{
-		lua_pop(Lvl_script, 1);
-	} 
 }

@@ -423,31 +423,42 @@ long rnc_crc(void *data, unsigned long len)
   return val;
 }
 
-/* A stats load parses names and then values from the same files. Cache
- * ordinary config bytes for that call only, including repeated size probes.
- * RNC data retains its existing loader. No state can cross a mod change. */
+/* During a stats load, hand ordinary config bytes from the length probe
+ * to the following read. Only the optional multi-file cache keeps them
+ * for the later pass over the same names. RNC keeps its regular loader.
+ * Neither mode retains anything across a mod change. */
 struct ConfigRead {
     char *path;
     void *data;
     long len;
 };
 static __thread struct ConfigRead *reads;
-static __thread unsigned read_bytes;
+static __thread unsigned read_bytes, read_slots;
 #define READ_SLOTS 1024
 void config_reads_begin(void)
 {
     const char *v = getenv("KFX_CONFIG_READS");
-    if (!reads && v && atoi(v)) reads = calloc(READ_SLOTS, sizeof(*reads));
+    if (reads || (v && !atoi(v))) return;
+    read_slots = v ? READ_SLOTS : 1;
+    reads = calloc(read_slots, sizeof(*reads));
 }
+
+static void config_read_release(struct ConfigRead *entry)
+{
+    read_bytes -= entry->len;
+    free(entry->path);
+    free(entry->data);
+    memset(entry, 0, sizeof(*entry));
+}
+
 void config_reads_end(void)
 {
     if (!reads) return;
-    for (int i = 0; i < READ_SLOTS; i++) {
-        free(reads[i].path);
-        free(reads[i].data);
-    }
+    for (unsigned i = 0; i < read_slots; i++)
+        config_read_release(&reads[i]);
     free(reads);
     reads = NULL;
+    read_slots = 0;
     read_bytes = 0;
 }
 
@@ -456,6 +467,10 @@ static struct ConfigRead *config_entry(const char *path)
     if (!reads || !path) return NULL;
     size_t len = strlen(path);
     if (len < 4 || (strcmp(path+len-4, ".cfg") && (len < 5 || strcmp(path+len-5, ".toml")))) return NULL;
+    if (read_slots == 1) {
+        if (reads->path && strcmp(reads->path, path)) config_read_release(reads);
+        return reads;
+    }
     unsigned h = 0;
     for (size_t i = 0; i < len; i++) h = h * 33 + (unsigned char)path[i];
     struct ConfigRead *e = &reads[h % READ_SLOTS];
@@ -544,16 +559,21 @@ long UnpackM1(void * buffer, ulong bufsize)
     return retcode;
 }
 
-long LbFileLoadAt(const char *fname, void *buffer)
+static long file_load_at(const char *fname, void *buffer, unsigned long expected)
 {
   long filelength = LbFileLengthRnc(fname);
   struct ConfigRead *entry = config_entry(fname);
+  if (expected && (filelength <= 0 || (unsigned long)filelength != expected)) {
+      if (entry && read_slots == 1) config_read_release(entry);
+      return -1;
+  }
   if (entry && entry->data) {
-      memcpy(buffer, entry->data, entry->len);
-      return entry->len;
+      memcpy(buffer, entry->data, filelength);
+      if (read_slots == 1) config_read_release(entry);
+      return filelength;
   }
   TbFileHandle handle = NULL;
-  if (filelength!=-1)
+  if (filelength > 0)
   {
       handle = LbFileOpen(fname,Lb_FILE_MODE_READ_ONLY);
   }
@@ -566,6 +586,18 @@ long LbFileLoadAt(const char *fname, void *buffer)
   if (read_status==-1)
   {
       ERRORLOG("Couldn't read \"%s\", expected size %ld, errno %d",fname,filelength, (int)errno);
+      return -1;
+  }
+  /* Plain files must have been read in full. For packed files the read
+     can legitimately be shorter, so validate the actual header and bytes. */
+  rnc_header header = {0};
+  if (read_status >= RNC_HEADER_LEN)
+      memcpy(&header, buffer, sizeof(header));
+  if (header.signature == RNC_SIGNATURE) {
+      if (ntohl(header.unpacked_size) != (unsigned long)filelength ||
+          ntohl(header.packed_size) > (unsigned long)(read_status - RNC_HEADER_LEN))
+          return -1;
+  } else if (read_status != filelength) {
       return -1;
   }
   long unp_length = UnpackM1(buffer, filelength);
@@ -582,6 +614,19 @@ long LbFileLoadAt(const char *fname, void *buffer)
       result = -1;
   }
   return result;
+}
+
+long LbFileLoadAt(const char *fname, void *buffer)
+{
+    return file_load_at(fname, buffer, 0);
+}
+
+int LbFileLoadExact(const char *fname, void *buffer, unsigned long bytes)
+{
+    if (!buffer || !bytes)
+        return 0;
+    const long got = file_load_at(fname, buffer, bytes);
+    return got > 0 && (unsigned long)got == bytes;
 }
 
 long LbFileSaveAt(const char *fname, const void *buffer,unsigned long len)

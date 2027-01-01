@@ -190,14 +190,25 @@ static void test_bounded_boards(void)
        leaving a negative chunk offset for the other start. */
     custom.ground[32*64+32] = WgS_Portal;
     custom.ground[31*64+32] = WgS_Gems;
+    custom.ground[31*64+33] = WgS_Gold;
+    custom.ground[31*64+34] = WgS_DenseGold;
     const struct DmArena launch = {.side = 64, .left = -56, .top = -8, .seats = {{0,0},{-2,3}}};
     unsigned char preview[64*64];
-    wg_dm_preview(&custom,&launch,2,preview);
+    wg_dm_preview(&custom,&launch,2,1,preview);
     assert(preview[32*64+32] == WgS_Portal && preview[31*64+32] == WgS_Gems);
     assert(preview[8*64+56] == WgS_Heart && preview[56*64+24] == WgS_Heart);
     assert(preview[8*64+50] == WgS_Portal && preview[56*64+30] == WgS_Portal);
     assert(preview[8*64+61] == WgS_Gems && preview[56*64+19] == WgS_Gems);
     assert(preview[8*64+8] == WgS_Path && custom.ground[8*64+56] == WgS_Path);
+    unsigned char hidden[64*64];
+    wg_dm_preview(&custom,&launch,2,0,hidden);
+    for (int i = 0; i < 64*64; ++i) {
+        const int tile = preview[i];
+        const int secret = tile == WgS_Gold || tile == WgS_DenseGold || tile == WgS_Gems || tile == WgS_Portal;
+        assert(hidden[i] == (secret ? WgS_Earth : tile));
+    }
+    wg_dm_preview(&custom,&launch,2,1,hidden);
+    assert(!memcmp(preview,hidden,sizeof(preview)));
 }
 
 int main(void)
@@ -505,7 +516,7 @@ int main(void)
         const unsigned humans = k%3 == 0 ? 1u : k%3 == 1 ? 0x5555u : 0xffffu;
         wg_dm_board(world,&board,layout,humans);
         unsigned char preview[DmMaxSide*DmMaxSide];
-        wg_dm_preview(&board,layout,DmMaxRealms,preview);
+        wg_dm_preview(&board,layout,DmMaxRealms,1,preview);
         for (int y = 0; y < board.side; ++y)
             for (int x = 0; x < board.side; ++x)
                 assert(preview[y*board.side+x] == wg_terrain_at(world,x-board.inset,y-board.inset));

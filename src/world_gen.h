@@ -15,6 +15,7 @@
 #ifndef WORLD_GEN_H
 #define WORLD_GEN_H
 
+#include <stddef.h>
 #include <stdint.h>
 #include "world_options.h"
 
@@ -224,6 +225,10 @@ struct WgChunk {
 };
 
 struct WgWorld;
+struct WfCache;
+/** Lazy road cache owned by the generator. The planner supplies the size,
+ * so stand-alone users of world_gen.c need no forest implementation. */
+struct WfCache *wg_forest_cache(struct WgWorld *world, size_t bytes);
 
 /** worldgen.parse_seed for text: digit strings ("-12", "105") are integers masked to 64 bits; any other
  *  text is hashed (sha256 of "seed:" + text, first 8 bytes little endian). Returns 0 and sets *seed. */
@@ -249,13 +254,25 @@ int wg_land_fits(struct WgWorld *w, int64_t x1, int64_t y1, int64_t x2, int64_t 
 /** The reserved fortress itself may intersect its new footprint. Outposts pass NULL. */
 int wg_stronghold_clear(struct WgWorld *w, const struct WgStructRef *fort, int64_t x, int64_t y, int a, int margin);
 
+/* Optional synchronous dispatch. Complete every range before returning. */
+typedef void (*WgDispatch)(uint32_t count, uint32_t grain,
+    void (*job)(uint32_t, uint32_t, uint32_t, void *), void *args);
+/* Reward positions in wg_structures_in order without constructing the layouts.
+ * Return the total count and store at most the first WG_REWARD_ORIGINS. */
+#define WG_REWARD_ORIGINS 32
+int wg_reward_origins(struct WgWorld *world, int64_t x1, int64_t y1, int64_t x2, int64_t y2,
+    int64_t out[][2], WgDispatch dispatch);
+/* Nearest keeper layouts in the same bounded source order as the profiler.
+ * Returns -1 if the caller must use general enumeration. NULL runs serially. */
+int wg_rank_keepers(struct WgWorld *world, struct WgStructRef *out, int cap, int want, WgDispatch dispatch);
+
+/** A placement check. Stops on the first overlap and does not construct any layouts. */
+int wg_has_structure(struct WgWorld *world, int64_t x1, int64_t y1, int64_t x2, int64_t y2, unsigned type_mask);
+
 /** worldgen.World.structures_in(box, specs): structures of the types in type_mask (bit 1<<WgStructType;
  *  WgT_Start is never returned, as in Python) whose bbox overlaps the box, in Python's order. Returns how
  *  many were found (may exceed max; only max are written). A mask of 0 finds nothing (Python's specs=None
  *  is all four types: 0x1E). */
-/* Nearest keeper layouts in the same bounded source order as the profiler.
- * Returns -1 if the caller must use general enumeration. */
-int wg_rank_keepers(struct WgWorld *world, struct WgStructRef *out, int cap, int want);
 int wg_structures_in(struct WgWorld *world, int64_t x1, int64_t y1, int64_t x2, int64_t y2,
                      unsigned type_mask, struct WgStructRef *out, int max);
 

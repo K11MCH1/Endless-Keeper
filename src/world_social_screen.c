@@ -1298,7 +1298,10 @@ static void ss_paint_live(struct UiCanvas *c, const struct UmStyle *st, int mx, 
         const int i = ss.first + k;
         if (i >= ss.nrows)
             break;
-        ss_paint_row(c, st, i, k, i == hot_row);
+        const float top = ss.list[1] + ss.row_h * (float)k;
+        if (top + ss.row_h + 4 >= c->clip_y0 && top - 4 < c->clip_y1 &&
+            ss.list[2] + 4 >= c->clip_x0 && ss.list[0] - 4 < c->clip_x1)
+            ss_paint_row(c, st, i, k, i == hot_row);
     }
     if (ss.nrows == 0)
         ui_text_box(c, UiF_Body, 17.0f * u, ss.list[0], ss.list[1] + 30.0f * u, ss.list[2] - ss.list[0], 30.0f * u, 1, UM_DIM, 0.0f,

@@ -223,7 +223,7 @@ static struct WgStructRef dm_base_ref(const struct WgWorld *w, int seat)
     return ref;
 }
 
-static int dm_tile(const struct WgWorld *w, int64_t x, int64_t y)
+static int dm_tile_for_seat(const struct WgWorld *w, int64_t x, int64_t y, int seat)
 {
     const struct DmArena *arena = w->dm_arena;
     if (x < START_X + arena->left || x >= START_X + arena->left + arena->side ||
@@ -231,14 +231,13 @@ static int dm_tile(const struct WgWorld *w, int64_t x, int64_t y)
         return WgS_Rock;
     if (w->dm_board && (x == START_X + arena->left || x == START_X + arena->left + arena->side - 1 ||
         y == START_Y + arena->top || y == START_Y + arena->top + arena->side - 1)) return WgS_Rock;
-    const int cx = (int)fdiv(x, WG_CHUNK);
-    const int cy = (int)fdiv(y, WG_CHUNK);
-    const int seat = dm_chunk_seat(w, cx, cy);
     const int ground = w->dm_board ? w->dm_board->ground[(y - START_Y - arena->top) * arena->side +
         (x - START_X - arena->left)] : WgS_Earth;
     if (seat < 0) return ground;
-    const int u = ((int)x - START_X - cx * WG_CHUNK) * -dm_portal_direction(w, seat);
-    const int v = ((int)y - START_Y - cy * WG_CHUNK) * -dm_portal_direction(w, seat);
+    const struct DmSpot spot = arena->seats[seat];
+    const int direction = -dm_portal_direction(w, seat);
+    const int u = ((int)x - START_X - spot.cx * WG_CHUNK) * direction;
+    const int v = ((int)y - START_Y - spot.cy * WG_CHUNK) * direction;
     if (abs(u) <= 1 && abs(v) <= 1) return WgS_Heart;
     if (abs(u + 6) <= 1 && abs(v) <= 1) return WgS_Portal;
     if (u == 5 && v >= -1 && v <= 2) return WgS_Gems;
@@ -246,14 +245,39 @@ static int dm_tile(const struct WgWorld *w, int64_t x, int64_t y)
     return abs(u) <= 7 && abs(v) <= 4 ? WgS_Earth : ground;
 }
 
+static int dm_tile(const struct WgWorld *w, int64_t x, int64_t y)
+{
+    return dm_tile_for_seat(w, x, y, dm_chunk_seat(w, (int)fdiv(x, WG_CHUNK), (int)fdiv(y, WG_CHUNK)));
+}
+
 /* Use the launch sampler, including the rock rim and mirrored host base,
  * without opening a world or spawning anything. */
-void wg_dm_preview(const struct DmBoard *board, const struct DmArena *arena, int realms, unsigned char *tiles)
+void wg_dm_preview(const struct DmBoard *board, const struct DmArena *arena, int realms, int reveal, unsigned char *tiles)
 {
     const struct WgWorld w = { .dm_board = board, .dm_arena = arena, .dm_realms = realms };
-    for (int y = 0; y < board->side; ++y)
-        for (int x = 0; x < board->side; ++x)
-            tiles[y*board->side+x] = dm_tile(&w,START_X+arena->left+x,START_Y+arena->top+y);
+    const int x0 = START_X + arena->left, y0 = START_Y + arena->top;
+    /* Resolve a seat once per chunk, including a partial first or last chunk.
+       Floor division matters for the tiles west and north of the origin. */
+    for (int y = 0, end_y; y < board->side; y = end_y) {
+        const int cy = (int)fdiv(y0 + y, WG_CHUNK);
+        end_y = (cy + 1) * WG_CHUNK - y0;
+        if (end_y > board->side) end_y = board->side;
+        for (int x = 0, end_x; x < board->side; x = end_x) {
+            const int cx = (int)fdiv(x0 + x, WG_CHUNK);
+            end_x = (cx + 1) * WG_CHUNK - x0;
+            if (end_x > board->side) end_x = board->side;
+            const int seat = dm_chunk_seat(&w, cx, cy);
+            for (int j = y; j < end_y; ++j)
+                for (int i = x; i < end_x; ++i) {
+                    int slab = dm_tile_for_seat(&w, x0+i, y0+j, seat);
+                    /* Hide both authored and generated resources before downsampling. */
+                    if (!reveal && (slab == WgS_Gold || slab == WgS_DenseGold ||
+                        slab == WgS_Gems || slab == WgS_Portal))
+                        slab = WgS_Earth;
+                    tiles[j*board->side+i] = slab;
+                }
+        }
+    }
 }
 
 static int dm_chunk(struct WgWorld *w, int32_t cx, int32_t cy, struct WgChunk *out)
@@ -269,11 +293,13 @@ static int dm_chunk(struct WgWorld *w, int32_t cx, int32_t cy, struct WgChunk *o
     out->cx = cx;
     out->cy = cy;
     out->seed = w->seed;
+    const int biome = dm_biome(w->dm_board, w->seed);
     for (int i = 0; i < WG_CHUNK_CELLS; ++i) {
-        const int slab = dm_tile(w, (int64_t)cx * WG_CHUNK + i % WG_CHUNK, (int64_t)cy * WG_CHUNK + i / WG_CHUNK);
+        const int slab = dm_tile_for_seat(w, (int64_t)cx * WG_CHUNK + i % WG_CHUNK,
+            (int64_t)cy * WG_CHUNK + i / WG_CHUNK, seat);
         out->slabs[i] = slab;
         out->owners[i] = (slab != WgS_Portal && keeps_owner(slab)) ? owner : WgO_Neutral;
-        out->biomes[i] = dm_biome(w->dm_board, w->seed);
+        out->biomes[i] = biome;
     }
     if (seat < 0) return 0;
     const struct WgStructRef ref = dm_base_ref(w, seat);

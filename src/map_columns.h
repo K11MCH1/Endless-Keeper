@@ -68,6 +68,7 @@ void make_solidmask(struct Column *col);
 void clear_columns(void);
 void init_columns(void);
 long find_column(struct Column *col);
+TbBool import_slab_columns(struct Column *cols, long count, ColumnIndex *indices);
 long create_column(struct Column *col);
 unsigned short find_column_height(struct Column *col);
 void init_whole_blocks(void);

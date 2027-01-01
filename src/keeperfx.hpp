@@ -210,6 +210,7 @@ extern struct StartupParameters start_params;
 
 //Functions - reworked
 short setup_game(void);
+void init_censorship(void);
 void game_loop(void);
 void update(void);
 void update_thin_client(void);

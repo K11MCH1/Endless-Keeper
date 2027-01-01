@@ -502,6 +502,25 @@ static int rt_mist_cell(const struct Coord3d *pos,const struct Coord3d *origin,i
     return x>=0 && y>=0 && x<w && y<h ? x+w*y : -1;
 }
 
+/* Move staged creatures between rooms as instantly as wb_move_to does.
+ * The client must not draw a walk across the intervening walls. */
+static void rt_abyss_place(struct Thing *t,const struct Coord3d *pos)
+{
+    move_thing_in_map(t,pos);
+    reset_interpolation_of_thing(t);
+}
+
+static void rt_abyss_view(const struct Coord3d *view)
+{
+    int user=builtin_server_owner_user();
+    if (user<0)
+        return;
+    struct UserState *u=get_user_state(user);
+    u->dungeon_camera.x=view->x.val;
+    u->dungeon_camera.y=view->y.val;
+    user_camera_jump(user,CJmp_Pose);
+}
+
 /* Drive the real routes. The rule fixture keeps the expedition alive and
  * removes extra Lord HP only after watching a full form and all three waves. */
 static void rt_abyss(void)
@@ -517,11 +536,12 @@ static void rt_abyss(void)
     static int clouds, escape_level, distant;
     static ThingIndex escape;
     static GameTurn escape_end;
-    static struct Coord3d escape_pos;
+    static struct Coord3d escape_pos, departure;
     static int dying,fall,approached,defenders,ghosts,zombies,undead,breached;
     static TbBool lord_returned;
     static ThingIndex victim;
     static int original_level, full_hp, casts;
+    static TbBool drained_before_expiry;
     static struct { ThingIndex index; int level,hp,cheers; } base[24];
     static int samples;
     static struct Coord3d dest;
@@ -759,14 +779,8 @@ static void rt_abyss(void)
             if (subtile_slab(target.y.stl.num)>start_y+5) distant=1;
             /* Fog particles are culled outside the player's view. Visit
              * both ends during the first cast, including remote rooms. */
-            int user=builtin_server_owner_user();
-            if (user>=0 && clouds!=mask)
-            {
-                const struct Coord3d *view=end-now>30 ? &src : &target;
-                struct UserState *u=get_user_state(user);
-                u->dungeon_camera.x=view->x.val;
-                u->dungeon_camera.y=view->y.val;
-            }
+            if (clouds!=mask)
+                rt_abyss_view(end-now>30 ? &src : &target);
         }
         if (end && now%3==0 && clouds!=mask)
         {
@@ -815,13 +829,13 @@ static void rt_abyss(void)
                         full_hp=base[j].hp;
                         break;
                     }
-                move_thing_in_map(t,&src);
+                rt_abyss_place(t,&src);
                 apply_spell_effect_to_thing(t,(SpellKind)get_id(spell_desc,"SPELL_FREEZE"),8,game.neutral_player_num);
                 break;
             }
         }
         if (escape && now<escape_end)
-            move_thing_in_map(thing_get(escape),now<escape_end-30 ? &src : &escape_pos);
+            rt_abyss_place(thing_get(escape),now<escape_end-30 ? &src : &escape_pos);
         if (escape && now==escape_end)
         {
             struct Thing *t=thing_get(escape);
@@ -839,7 +853,7 @@ static void rt_abyss(void)
             at.y.val+=(corner/w)*COORD_PER_SLB;
             dest.x.val+=(corner%w)*COORD_PER_SLB;
             dest.y.val+=(corner/w)*COORD_PER_SLB;
-            move_thing_in_map(thing_get(victim),now+30<warp ? &target : &at);
+            rt_abyss_place(thing_get(victim),now+30<warp ? &target : &at);
             if (now+1==warp)
                 rt_check("mist_rect",w*h==6 && clouds==mask,"fog %d x %d, mask %d of %d",w,h,clouds,mask);
         }
@@ -853,11 +867,23 @@ static void rt_abyss(void)
                     "distance %d level %d -> %d HP %d -> %d",get_2d_distance(&t->mappos,&dest),
                     original_level+1,ctrl->exp_level+1,full_hp,ctrl->max_health);
             else
-                rt_check("expiry",ctrl->exp_level==original_level && ctrl->max_health==full_hp,
-                    "level %d hp %d",ctrl->exp_level+1,ctrl->max_health);
+                rt_check("expiry",drained_before_expiry && ctrl->exp_level==original_level && ctrl->max_health==full_hp,
+                    "drained on previous turn %d, level %d hp %d",drained_before_expiry,ctrl->exp_level+1,ctrl->max_health);
         }
         if (victim && casts==1 && now>warp && now<warp+1200)
-            move_thing_in_map(thing_get(victim),&dest);
+        {
+            // Keep this sample out of subsequent Mists. Another hit refreshes
+            // the timer. The current landing area is outside the source cloud.
+            struct Thing *t=thing_get(victim);
+            if (end==now+60)
+                apply_spell_effect_to_thing(t,(SpellKind)get_id(spell_desc,"SPELL_FREEZE"),8,game.neutral_player_num);
+            rt_abyss_place(t,end ? &target : &dest);
+            if (now+1==warp+1200)
+            {
+                const struct CreatureControl *ctrl=creature_control_get_from_thing(t);
+                drained_before_expiry=ctrl->exp_level==original_level-2 && ctrl->max_health<full_hp;
+            }
+        }
         /* Stage the repeat sample on clear floor. Near a pillar the six
          * slabs may legitimately slide off the intended victim. */
         if (victim && casts==1 && now>warp+1500 && !end && thing_exists(thing_get(victim)))
@@ -866,8 +892,8 @@ static void rt_abyss(void)
             pos.x.val=subtile_coord_center(slab_subtile_center(start_x));
             pos.y.val=subtile_coord_center(slab_subtile_center(start_y));
             pos.z.val=get_floor_height_at(&pos);
-            move_thing_in_map(boss,&pos);
-            move_thing_in_map(thing_get(victim),&pos);
+            rt_abyss_place(boss,&pos);
+            rt_abyss_place(thing_get(victim),&pos);
         }
         if (throne==32)
         {
@@ -942,6 +968,10 @@ static void rt_abyss(void)
         /* The first cast can be delayed by the guards. Measure the cooldown
          * and the full second windup from that cast, not from room entry. */
         const TbBool timed_out = first_morph ? now-first_morph>2600 : throne>3200;
+        /* Give the joined camera time to follow the Lord. A packet already
+         * on its way may otherwise restore the last remote view on death. */
+        if (first_morph && now-first_morph>=2360)
+            rt_abyss_view(&boss->mappos);
         if ((second_morph && (!wolf_finish || now >= second_morph + 51)) || timed_out)
         {
             rt_check("mist_dungeon",distant,"destination beyond the throne room %d",distant);
@@ -961,6 +991,7 @@ static void rt_abyss(void)
                     break;
                 }
             }
+            departure=boss->mappos;
             kill_creature(boss,INVALID_THING,p,CrDed_NoUnconscious);
         }
     }
@@ -991,7 +1022,8 @@ static void rt_abyss(void)
             bodies+=body->model==get_id(creature_desc,"VAMPIRE_LORD") && body->owner==PLAYER_GOOD;
         }
         rt_check("escape",creature_batform_flocks()>0 && bats==BATFORM_BOSS_BATS && !bodies,
-            "scattered %d bats, %d Lord bodies",bats,bodies);
+            "scattered %d bats, %d Lord bodies, in view %d, free slots %d",bats,bodies,
+            any_player_close_enough_to_see(&departure),(int)game.unsynced_free_things_count);
         int gems=0, books=0;
         for (ThingIndex i=get_list_for_thing_class(TCls_Object)->index;i;)
         {

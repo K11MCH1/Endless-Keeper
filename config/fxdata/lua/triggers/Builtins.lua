@@ -12,36 +12,34 @@
 --- @param stl_y integer
 --- @param splevel integer
 function OnPowerCast(pwkind, caster, target_thing, stl_x, stl_y, splevel)
-    local eventData = {}
-    eventData.Thing = target_thing
-    eventData.PowerKind = pwkind
-    eventData.Player = caster
-    eventData.stl_x = stl_x
-    eventData.stl_y = stl_y
-    eventData.splevel = splevel
+    local eventData = {
+        Thing = target_thing,
+        PowerKind = pwkind,
+        Player = caster,
+        stl_x = stl_x,
+        stl_y = stl_y,
+        splevel = splevel
+    }
     ProcessEvent("PowerCast",eventData)
 end
 
 --- Called when a unit dies
 --- @param unit Creature The unit that dies
 function OnCreatureDeath(unit)
-    local eventData = {}
-    eventData.unit = unit
+    local eventData = { unit = unit }
     ProcessEvent("Death",eventData)
 end
 
 --- Called when an object is destroyed
 --- @param object Object The object that is destroyed
 function OnObjectDestroyed(object)
-    local eventData = {}
-    eventData.object = object
+    local eventData = { object = object }
     ProcessEvent("Destroyed",eventData)
 end
 
 --- Called on each game tick to process timer events
 function OnGameTick()
-    local eventData = {}
-    eventData.CurrentTurn = PLAYER0.GAME_TURN
+    local eventData = { CurrentTurn = PLAYER0.GAME_TURN }
     ProcessEvent("GameTick",eventData)
 end
 
@@ -49,26 +47,20 @@ end
 --- @param player Player
 --- @param crate_thing Thing
 function OnSpecialActivated(player,crate_thing,special_box_id)
-    local eventData = {}
-    eventData.Thing = crate_thing
-    eventData.Player = player
-    eventData.SpecialBoxId = special_box_id
+    local eventData = { Thing = crate_thing, Player = player, SpecialBoxId = special_box_id }
     ProcessEvent("SpecialActivated",eventData)
 end
 
 --- @param player Player
 --- @param message string
 function OnChatMsg(player,message)
-    local eventData = {}
-    eventData.Player = player
-    eventData.Message = message
+    local eventData = { Player = player, Message = message }
     ProcessEvent("ChatMsg",eventData)
 end
 
 --- @param trap Thing The newly placed trap
 function OnTrapPlaced(trap)
-    local eventData = {}
-    eventData.Trap = trap
+    local eventData = { Trap = trap }
     ProcessEvent("TrapPlaced",eventData)
 end
 
@@ -83,18 +75,14 @@ end
 ---@param damage integer
 ---@param dealing_player Player
 function OnApplyDamage(thing, damage, dealing_player)
-    local eventData = {}
-    eventData.thing = thing
-    eventData.damage = damage
-    eventData.dealing_player = dealing_player
+    local eventData = { thing = thing, damage = damage, dealing_player = dealing_player }
     ProcessEvent("ApplyDamage",eventData)
 end
 
 --- Called when a creature levels up
 ---@param creature Creature
 function OnLevelUp(creature)
-    local eventData = {}
-    eventData.creature = creature
+    local eventData = { creature = creature }
     ProcessEvent("LevelUp",eventData)
 end
 
@@ -102,9 +90,7 @@ end
 ---@param thing Thing
 ---@param player Player
 function OnPickUp(thing, player)
-    local eventData = {}
-    eventData.thing = thing
-    eventData.player = player
+    local eventData = { thing = thing, player = player }
     ProcessEvent("PickUp",eventData)
 end
 
@@ -112,23 +98,19 @@ end
 ---@param thing Thing
 ---@param player Player
 function OnSlap(thing, player)
-    local eventData = {}
-    eventData.thing = thing
-    eventData.player = player
+    local eventData = { thing = thing, player = player }
     ProcessEvent("Slap",eventData)
 end
 
 --- Called when a unit resurrects from his rebirth ability (like a vampire)
 --- @param unit Creature The unit that rises from the death with 1xp level less
 function OnCreatureRebirth(unit)
-    local eventData = {}
-    eventData.unit = unit
+    local eventData = { unit = unit }
     ProcessEvent("Rebirth",eventData)
 end
 
 function OnCreatureFellIntoAbyss(unit)
-    local eventData = {}
-    eventData.unit = unit
+    local eventData = { unit = unit }
     ProcessEvent("CreatureFellIntoAbyss",eventData)
 end
 
@@ -136,9 +118,7 @@ end
 ---@param slab Slab
 ---@param old_slab_kind slab_type
 function OnSlabKindChange(slab, old_slab_kind)
-    local eventData = {}
-    eventData.Slab = slab
-    eventData.old_slab_kind = old_slab_kind
+    local eventData = { Slab = slab, old_slab_kind = old_slab_kind }
     ProcessEvent("SlabKindChange",eventData)
 end
 
@@ -146,9 +126,7 @@ end
 ---@param slab Slab
 ---@param old_owner Player
 function OnSlabOwnerChange(slab, old_owner)
-    local eventData = {}
-    eventData.Slab = slab
-    eventData.old_owner = old_owner
+    local eventData = { Slab = slab, old_owner = old_owner }
     ProcessEvent("SlabOwnerChange",eventData)
 end
 
@@ -156,9 +134,7 @@ end
 ---@param room Room
 ---@param old_owner Player
 function OnRoomOwnerChange(room, old_owner)
-    local eventData = {}
-    eventData.Room = room
-    eventData.old_owner = old_owner
+    local eventData = { Room = room, old_owner = old_owner }
     ProcessEvent("RoomOwnerChange",eventData)
 end
 
@@ -170,12 +146,13 @@ end
 ---@param next_stl_y integer where the shot would have been had it not hit something. Useful if the shot hit a wall.
 ---@param rebound_hit boolean true if the target was under the effect of rebound and the shot was not rebound immune.
 function OnShotHit(shot, shooter, target, next_stl_x, next_stl_y, rebound_hit)
-    local eventData = {}
-    eventData.shot = shot
-    eventData.shooter = shooter
-    eventData.target = target
-    eventData.next_stl_x = next_stl_x
-    eventData.next_stl_y = next_stl_y
-    eventData.rebound_hit = rebound_hit
+    local eventData = {
+        shot = shot,
+        shooter = shooter,
+        target = target,
+        next_stl_x = next_stl_x,
+        next_stl_y = next_stl_y,
+        rebound_hit = rebound_hit
+    }
     ProcessEvent("ShotHitThing",eventData)
 end

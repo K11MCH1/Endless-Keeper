@@ -19,6 +19,7 @@
 #include "kfx/renderer/RendererManager.h"
 #include "world_menu.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -102,10 +103,12 @@ extern "C" {
 #define WM_SAVE_FNAME "fx1g%04d.sav"
 #define WM_ROWS 6
 #define WM_ROW_CONTENT 45
-#define WM_MAX_SAVES 512
 
-/** The endless saves, newest first (slot numbers), as found when the menu was set up. */
-static int wm_saves[WM_MAX_SAVES];
+/** All Endless slots, independent of the visible page. Cache timestamps with this catalogue snapshot. */
+static int wm_saves[SAVE_SLOTS_LIMIT];
+static time_t wm_saved_at[SAVE_SLOTS_LIMIT];
+static Uint64 wm_listed_at;
+static TbBool wm_listed;
 static int wm_saves_count;
 static int wm_scroll;
 
@@ -136,30 +139,31 @@ static time_t wm_slot_mtime(int slot)
     return st.st_mtime;
 }
 
+static int wm_newest_first(const void *left, const void *right)
+{
+    const int a = *(const int *)left, b = *(const int *)right;
+    if (wm_saved_at[a] != wm_saved_at[b])
+        return (wm_saved_at[a] > wm_saved_at[b]) ? -1 : 1;
+    return a - b; /* Keep the old ascending slot order on equal times. */
+}
+
 /** Re-reads the save catalogue and lists the endless saves, newest file first. */
 static void wm_list_saves(void)
 {
-    static time_t mtimes[WM_MAX_SAVES];
     wm_saves_count = 0;
     SaveManager_LoadCatalogue();
-    int slots = SaveManager_SlotCount();
-    for (int slot = 0; (slot < slots) && (wm_saves_count < WM_MAX_SAVES); slot++)
+    const int slots = SaveManager_SlotCount();
+    for (int slot = 0; slot < slots; slot++)
     {
         const struct CatalogueEntry *centry = SaveManager_Entry(slot);
         if ((centry == NULL) || ((centry->flags & CEF_InUse) == 0) || !wm_is_endless_fname(centry->campaign_fname))
             continue;
-        time_t mt = wm_slot_mtime(slot);
-        int i = wm_saves_count++;
-        /* insertion by modification time, newest first */
-        while ((i > 0) && (mtimes[i - 1] < mt))
-        {
-            wm_saves[i] = wm_saves[i - 1];
-            mtimes[i] = mtimes[i - 1];
-            i--;
-        }
-        wm_saves[i] = slot;
-        mtimes[i] = mt;
+        wm_saved_at[slot] = wm_slot_mtime(slot);
+        wm_saves[wm_saves_count++] = slot;
     }
+    qsort(wm_saves, wm_saves_count, sizeof(wm_saves[0]), wm_newest_first);
+    wm_listed_at = SDL_GetTicks();
+    wm_listed = true;
     if (wm_scroll > wm_saves_count - WM_ROWS)
         wm_scroll = wm_saves_count - WM_ROWS;
     if (wm_scroll < 0)
@@ -254,6 +258,7 @@ TbBool world_menu_load_endless_save(int slot)
 
 static void wm_continue(struct GuiButton *gbtn);
 static void wm_new_run(struct GuiButton *gbtn);
+static TbBool wm_new_key(char *key, size_t len, const char *seed);
 static TbBool wm_hosting = false; /* wm_new_run for Host: the game hosts the world itself (no built-in server) */
 static TbBool wm_run_started = false; /* the last New Run got as far as starting the level */
 static char wm_seed_given[16] = ""; /* the next New Run's seed (the main menu's Create World), else a fresh one */
@@ -651,16 +656,18 @@ void world_menu_fresh_seed(char *seed, size_t len)
     wm_fresh_seed(seed, len);
 }
 
+/** Both Continue controls may be queried in the same frame, including tick zero. */
+static void wm_refresh_saves(void)
+{
+    if (!wm_listed || (SDL_GetTicks() - wm_listed_at >= 2000))
+        wm_list_saves();
+}
+
 /* The main menu's Continue (Endless Keeper, 2026-11-10): the newest Endless Mode save. */
 void world_menu_main_continue_maintain(struct GuiButton *gbtn)
 {
     builtin_server_frontend_tick(); /* (a built-in server that ended: its save is listed now; Option B) */
-    static Uint64 listed_at = 0;
-    if ((listed_at == 0) || (SDL_GetTicks() - listed_at >= 2000))
-    {
-        listed_at = SDL_GetTicks() | 1;
-        wm_list_saves();
-    }
+    wm_refresh_saves();
     wm_continue_maintain(gbtn);
 }
 
@@ -671,12 +678,7 @@ TbBool world_menu_is_endless_save(const struct CatalogueEntry *centry)
 
 TbBool world_menu_can_continue(void)
 {
-    static Uint64 listed_at = 0;
-    if ((listed_at == 0) || (SDL_GetTicks() - listed_at >= 2000))
-    {
-        listed_at = SDL_GetTicks() | 1;
-        wm_list_saves();
-    }
+    wm_refresh_saves();
     return (wm_continue_slot() >= 0);
 }
 
@@ -745,7 +747,8 @@ static void wm_new_run(struct GuiButton *gbtn)
         snprintf(seed, sizeof(seed), "%s", wm_seed_given); /* (Create World's) */
     else
     {
-        wm_fresh_seed(seed, sizeof(seed));
+        if (!wm_new_key(seed, sizeof(seed), NULL))
+            return;
         world_game_rules_draft_reset(); /* (Game Rules are Create World's: any other new run has Endless Keeper's) */
     }
     world_set_next_seed(seed);
@@ -929,7 +932,8 @@ struct WmWorld {
     char name[64];
     char detail[96];
 };
-static struct WmWorld wm_worlds[WM_MAX_SAVES];
+static struct WmWorld *wm_worlds;
+static int wm_worlds_cap;
 static TbBool wm_key_used(const char *key);
 static int wm_worlds_count = 0;
 
@@ -1031,6 +1035,17 @@ static void wm_worlds_make(void)
 {
     wm_names_load();
     wm_worlds_count = 0;
+    if (wm_saves_count > wm_worlds_cap)
+    {
+        struct WmWorld *grown = (struct WmWorld *)realloc(wm_worlds, (size_t)wm_saves_count * sizeof(*grown));
+        if (grown == NULL)
+        {
+            WARNLOG("Endless Mode: cannot list %d worlds", wm_saves_count);
+            return;
+        }
+        wm_worlds = grown;
+        wm_worlds_cap = wm_saves_count;
+    }
     for (int i = 0; i < wm_saves_count; i++)
     {
         const struct CatalogueEntry *centry = SaveManager_Entry(wm_saves[i]);
@@ -1067,7 +1082,7 @@ static void wm_worlds_make(void)
         else
             wm_copy(w->name, sizeof(w->name), centry->textname);
         char when[32] = "";
-        const time_t mt = wm_slot_mtime(w->slot);
+        const time_t mt = wm_saved_at[w->slot];
         const struct tm *tmv = (mt != 0) ? localtime(&mt) : NULL;
         if (tmv != NULL)
             strftime(when, sizeof(when), "%Y-%m-%d %H:%M", tmv);
@@ -1126,6 +1141,55 @@ void world_menu_play_world(int i)
     }
 }
 
+/** A genuinely free slot in the current catalogue, or -1 if a new world cannot be saved. */
+static int wm_free_slot(void)
+{
+    const int slots = SaveManager_SlotCount();
+    for (int s = 0; s < slots; ++s)
+    {
+        const struct CatalogueEntry *centry = SaveManager_Entry(s);
+        if ((centry == NULL) || ((centry->flags & CEF_InUse) != 0))
+            continue;
+        /* A failed directory scan or an unreadable file is not permission to replace it. */
+        struct stat st;
+        const char *fname = prepare_file_fmtpath(FGrp_Save, WM_SAVE_FNAME, s);
+        if ((fname != NULL) && (stat(fname, &st) != 0) && (errno == ENOENT))
+            return s;
+    }
+    return -1;
+}
+
+/** Give even a random seed its own key. A test seed or a clock collision may produce the same value repeatedly. */
+static TbBool wm_new_key(char *key, size_t len, const char *seed)
+{
+    char random_seed[16];
+    if ((seed == NULL) || (seed[0] == '\0'))
+    {
+        wm_fresh_seed(random_seed, sizeof(random_seed));
+        seed = random_seed;
+    }
+    wm_list_saves();
+    if (wm_free_slot() < 0)
+    {
+        WARNLOG("Endless Mode: no free save slot for a new world");
+        return false;
+    }
+    wm_copy(key, len, seed);
+    static const char tags[] = "23456789abcdefghijklmnopqrstuvwxyz";
+    for (const char *c = tags; wm_key_used(key); c++)
+    {
+        if (*c == '\0')
+        {
+            WARNLOG("Endless Mode: %d worlds of seed %s already: no more", (int)sizeof(tags), seed);
+            return false;
+        }
+        snprintf(key, len, "%.8s#%c", seed, *c);
+    }
+    if (strcmp(key, seed) != 0)
+        SYNCLOG("Endless Mode: seed %s has a world already: the new one is its copy %s", seed, key);
+    return true;
+}
+
 TbBool world_menu_create_world(const char *name, const char *seed)
 {
     char s[16];
@@ -1135,32 +1199,8 @@ TbBool world_menu_create_world(const char *name, const char *seed)
         wm_seed_given[0] = 0;
         return wm_run_started;
     }
-    if ((seed != NULL) && (seed[0] != '\0'))
-    {
-        /* a seed the list has a world of already (2026-12-09, the user: "This should be allowed. Minecraft does."): the
-           same world again with its own key "<seed>#<c>", so its autosaves and its name are its own */
-        wm_list_saves();
-        wm_copy(s, sizeof(s), seed);
-        static const char tags[] = "23456789abcdefghijklmnopqrstuvwxyz";
-        for (const char *c = tags; wm_key_used(s); c++)
-        {
-            if (*c == '\0')
-            {
-                WARNLOG("Endless Mode: %d worlds of seed %s already: no more", (int)sizeof(tags), seed);
-                return false;
-            }
-            snprintf(s, sizeof(s), "%.8s#%c", seed, *c);
-        }
-        if (strcmp(s, seed) != 0)
-            SYNCLOG("Endless Mode: seed %s has a world already: the new one is its copy %s", seed, s);
-    }
-    else
-    {
-        /* (a world's name and autosaves go by its seed: a new one never takes a seed of the list's, 2026-12-09) */
-        wm_fresh_seed(s, sizeof(s));
-        for (int tries = 0; (tries < 8) && (world_menu_slot_for_seed(s) >= 0); tries++)
-            wm_fresh_seed(s, sizeof(s));
-    }
+    if (!wm_new_key(s, sizeof(s), seed))
+        return false;
     if ((name != NULL) && (name[0] != '\0'))
         wm_name_remember(s, name);
     wm_copy(wm_playing_name, sizeof(wm_playing_name), (name != NULL) ? name : "");
@@ -2326,9 +2366,32 @@ void world_list_menu_close(void)
 
 static TbBool wm_autosave_name_matches(const char *textname, const char *prefix)
 {
-    static const char suffix[] = " (auto)";
-    size_t n = strlen(textname), np = strlen(prefix), ns = sizeof(suffix) - 1;
-    return (n >= np + ns) && (strncmp(textname, prefix, np) == 0) && (strcmp(textname + n - ns, suffix) == 0);
+    const size_t np = strlen(prefix);
+    if (strncmp(textname, prefix, np) != 0)
+        return false;
+    const char *day = textname + np;
+    const size_t digits = strspn(day, "0123456789");
+    if ((digits == 0) || (digits > 4))
+        return false;
+    const char *suffix = day + digits;
+    if (strcmp(suffix, " (auto)") == 0)
+        return true;
+    /* Only a max-length server copy on day 1000+ needed an extra byte. Accept its old missing ')' too. */
+    return (digits == 4) && (np == 19) && (strncmp(prefix, "Server ", 7) == 0) && (prefix[15] == '#')
+        && ((strcmp(suffix, "(auto)") == 0) || (strcmp(suffix, " (auto") == 0));
+}
+
+/** Keep the usual title wherever it fits. The fourth day digit on a long server title uses the space before '('. */
+static TbBool wm_autosave_name(char *name, size_t len, const char *prefix, long day)
+{
+    if (day < 0)
+        day = 0;
+    if (day > 9999)
+        day = 9999;
+    int written = snprintf(name, len, "%s%ld (auto)", prefix, day);
+    if ((written >= 0) && ((size_t)written >= len))
+        written = snprintf(name, len, "%s%ld(auto)", prefix, day);
+    return (written > 0) && ((size_t)written < len);
 }
 
 /** The start of a world's autosave names, "<kind> <key> d" (the day and " (auto)" follow): a dedicated server's own
@@ -2365,7 +2428,7 @@ int world_menu_slot_for_seed(const char *seed)
     if ((seed == NULL) || (seed[0] == '\0'))
         return -1;
     wm_list_saves();
-    for (int kind = netstate_dedicated() ? 0 : 1; kind < 2; kind++)
+    for (int kind = (netstate_dedicated() && !builtin_server_child()) ? 0 : 1; kind < 2; kind++)
     {
         char prefix[SAVE_TEXTNAME_LEN];
         wm_autosave_prefix(prefix, sizeof(prefix), (kind == 0), seed);
@@ -2415,7 +2478,7 @@ void world_menu_write_index(void)
         if ((sscanf(centry->textname, "Endless %15s d%ld", seed, &day) < 1) && (sscanf(centry->textname, "Server %15s d%ld", seed, &day) < 1) &&
             ((sscanf(centry->textname, "World %15s d%ld", seed, &day) < 1) || (strchr(seed, '#') == NULL)))
             snprintf(seed, sizeof(seed), "-"); /* (a same-seed world's key "<seed>#<c>" is its -loadseed, 2026-12-09) */
-        fprintf(f, "%d\t%s\t%ld\t%lld\t%s\n", wm_saves[i], seed, day, (long long)wm_slot_mtime(wm_saves[i]), centry->textname);
+        fprintf(f, "%d\t%s\t%ld\t%lld\t%s\n", wm_saves[i], seed, day, (long long)wm_saved_at[wm_saves[i]], centry->textname);
     }
     fclose(f);
 }
@@ -2437,6 +2500,8 @@ static void wm_autosave_said(TbBool saved, const char *why, const char *name, in
         server_admin_log("error", "Saving the world (%s) to slot %d failed", why, slot);
         return;
     }
+    SaveManager_SetWorldSlot(slot);
+    wm_listed = false;
     SYNCLOG("Endless Mode: autosaved (%s) as \"%s\" in slot %d", why, name, slot);
     server_admin_log("save", "The world is saved (%s): \"%s\" in slot %d", why, name, slot);
     if (netstate_dedicated())
@@ -2525,6 +2590,19 @@ static void wm_autosave_check(int slot)
     free(b);
 }
 
+/** Only the loaded slot or a slot successfully written by this run can belong to it. Validate the on-disk
+ *  campaign, key and server role before reuse. Never guess between duplicates by title or overwrite a manual save. */
+static int wm_autosave_slot(const char *prefix)
+{
+    struct CatalogueEntry entry = {0};
+    const int own = SaveManager_ReadWorldSlot(&entry);
+    if ((own >= 0) && wm_is_endless_fname(entry.campaign_fname) && wm_autosave_name_matches(entry.textname, prefix))
+        return own;
+
+    SaveManager_LoadCatalogue();
+    return wm_free_slot();
+}
+
 void world_autosave(const char *why)
 {
     const int64_t began = get_time_tick_ns();
@@ -2548,38 +2626,13 @@ void world_autosave(const char *why)
     if (!player_invalid(player) && (player->victory_state == VicS_LostLevel) && !world_rules_shared())
         return; /* a lost single-player run; a defeated host still keeps the others' world (audit 2026-11-09) */
     const char *key = world_key_text(); /* (the seed, or a same-seed world's "<seed>#<c>") */
-    long day = world_day_number();
-    if (day > 9999)
-        day = 9999;
     char prefix[SAVE_TEXTNAME_LEN];
     char name[SAVE_TEXTNAME_LEN];
     /* a dedicated server's saves have their own name: the player's Continue leaves them alone (a built-in server's are
        single player's: Option B) */
     wm_autosave_prefix(prefix, sizeof(prefix), netstate_dedicated() && !builtin_server_child(), key);
-    snprintf(name, sizeof(name), "%s%ld (auto)", prefix, day);
-    SaveManager_LoadCatalogue();
-    int slots = SaveManager_SlotCount();
-    int slot = -1, free_slot = -1;
-    for (int s = 0; s < slots; s++)
-    {
-        const struct CatalogueEntry *centry = SaveManager_Entry(s);
-        if (centry == NULL)
-            continue;
-        if ((centry->flags & CEF_InUse) == 0)
-        {
-            if (free_slot < 0)
-                free_slot = s;
-            continue;
-        }
-        if (wm_is_endless_fname(centry->campaign_fname) && wm_autosave_name_matches(centry->textname, prefix))
-        {
-            slot = s;
-            break;
-        }
-    }
-    if (slot < 0)
-        slot = (free_slot >= 0) ? free_slot : slots;
-    if (!SaveManager_FillSlot(slot, name))
+    const int slot = wm_autosave_slot(prefix);
+    if (!wm_autosave_name(name, sizeof(name), prefix, world_day_number()) || (slot < 0) || !SaveManager_FillSlot(slot, name))
     {
         wm_autosave_said(false, why, name, slot);
         return;

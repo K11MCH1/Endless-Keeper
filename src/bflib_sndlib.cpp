@@ -873,6 +873,10 @@ extern "C" void sound_restore_id_redirect_snapshot(void) {
 }
 
 extern "C" void SetSoundMasterVolume(SoundVolume volume) {
+	if (SoundDisabled || alcGetCurrentContext() == nullptr) {
+		g_master_volume = volume;
+		return;
+	}
 	try {
 		// Set OpenAL listener gain to maximum so we can split up the mentor speech volume slider from the sound effects volume slider
 		alListenerf(AL_GAIN, 1.0f);

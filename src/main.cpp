@@ -300,11 +300,17 @@ void init_keeper(void)
     world_attract_mark("engine");
     init_custom_sprites(SPRITE_LAST_LEVEL);
     world_attract_mark("sprites");
-    load_stats_files();
-    world_attract_mark("configs");
-    check_and_auto_fix_stats();
-    init_creature_scores();
-    init_top_texture_to_cube_table();
+    // Hidden backgrounds enter their one level directly. Its config pass
+    // follows the level sprites and can resolve all icons on the first read.
+    const bool defer_config = world_attract_active() && flag_is_set(start_params.operation_flags, GOF_SingleLevel);
+    if (!defer_config)
+    {
+        load_stats_files();
+        world_attract_mark("configs");
+        check_and_auto_fix_stats();
+        init_creature_scores();
+        init_top_texture_to_cube_table();
+    }
     game.neutral_player_num = PLAYER_NEUTRAL;
     poly_pool_end = &poly_pool[sizeof(poly_pool)-128];
     lbDisplay.GlassMap = pixmap.ghost;
@@ -313,7 +319,8 @@ void init_keeper(void)
     game.creatures_tend_flee = 0;
     local_state.show_panel = true;
     game.view_mode_flags |= (GNFldD_StatusPanelDisplay | GNFldD_RoomFlameProcessing);
-    init_censorship();
+    if (!defer_config)
+        init_censorship();
     SYNCDBG(9,"Finished");
 }
 
@@ -1271,7 +1278,7 @@ TbBool set_gamma(char corrlvl, TbBool do_set)
     }
     if (result)
     {
-      result = (LbFileLoadAt(fname, engine_palette) != -1);
+      result = LbFileLoadExact(fname, engine_palette, PALETTE_SIZE);
     }
     if ((result) && (do_set))
     {
@@ -1739,7 +1746,8 @@ void update_gameplay_delta_time()
     if (use_delta_time()) {
         const long double seconds = max(ns / 1e9L, 0.L);
         const long double turns = seconds * turns_per_second;
-        const long double frames = seconds * fps_limit_current;
+        const long double frames = seconds * (world_attract_scenery()
+            ? world_attract_frame_rate(fps_limit_current) : fps_limit_current);
 
         if (local_state.fast_forward >= GAME_FAST_FORWARD_MAX && !network_is_active()) {
             local_state.process_turn_time = 1;

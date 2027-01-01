@@ -21,6 +21,8 @@ void engine_view_pause();
 void engine_view_resume();
 /** The hidden game has loaded and its first scene is on (the launcher's window waits for this, for a while). */
 bool engine_view_ready();
+/** First display after hidden preroll. No old still should cover the new scene. */
+void engine_view_reveal();
 /** A step of the launcher's start: milliseconds since its process began; start_timing_line() lists them all. */
 void start_mark(const char *what);
 std::string start_timing_line();

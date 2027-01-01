@@ -106,6 +106,10 @@ static struct SpectatorTurn spectator_resync_turns[SPECTATOR_TURN_BUFFER_SIZE];
 static int32_t spectator_resync_turn_count;
 TbBool network_spectator_desynced;
 static NetUserMask network_spectators;
+/* Seatless watchers of a full world (they are sent the world; a joiner not seated yet is sent nothing: audit
+   2026-11-21, a joiner got the whole world unfogged, 60 s of it during a party wait). */
+static NetUserMask thin_watching;
+static NetUserMask full_noted;
 TbBool network_spectator_resync_pending;
 TbBool network_spectator_resync_requested;
 TbBool network_spectator_chat_visible;
@@ -209,6 +213,9 @@ void network_spectator_notify(NetUserId user, TbBool joined)
     if (!network_is_host() || !network_user_is_spectator(user) || netstate.phase != NetPhase_InGame) {
         return;
     }
+    /* A new connection can take this slot before the next seating pass. */
+    numask_del(&thin_watching, user);
+    numask_del(&full_noted, user);
     if (joined && netstate_thin_mode() && !netstate.users[user].spectator_conversion_requested) {
         return; /* an endless world: told when it is seated ("has joined the game"), or when no seat is free */
     }
@@ -321,6 +328,8 @@ void network_spectator_clear_roles(void)
         return_to_player_camera();
     }
     network_spectators = numask_none();
+    thin_watching = numask_none();
+    full_noted = numask_none();
     spectator_send_turn_pending = 0;
 }
 
@@ -701,10 +710,6 @@ static PlayerNumber thin_own_seat(uint64_t token, const char *name, TbBool coop,
     return PLAYER_NONE;
 }
 
-/* Seatless watchers of a full world (they are sent the world; a joiner not seated yet is sent nothing: audit
-   2026-11-21, a joiner got the whole world unfogged, 60 s of it during a party wait). */
-static NetUserMask thin_watching;
-
 TbBool thin_user_watching(NetUserId user)
 {
     return (user >= MAX_NET_USERS) && (user < MAX_NET_CONNECTIONS) && numask_has(thin_watching, user) && IsUserActive(user);
@@ -712,7 +717,6 @@ TbBool thin_user_watching(NetUserId user)
 
 static void thin_seat_joiners(void)
 {
-    static NetUserMask full_noted;
     if ((game.play_gameturn % 100) == 0) {
         full_noted = numask_none(); /* seats free up: try again */
     }
@@ -921,13 +925,12 @@ static void thin_seat_joiners(void)
                 netstate.sp->drop_user(spectator_id, NetJoin_SpectatorsFull);
                 continue;
             }
-            static NetUserMask told;
-            if (!numask_has(told, spectator_id)) {
+            /* Retrying a seat is silent. A new watcher in the same slot gets its own notice. */
+            if (!numask_has(thin_watching, spectator_id)) {
                 SYNCLOG("Server: %s watches for now (no free seat)", spectator->name);
                 server_admin_log("warn", "%s waits: no free seat", spectator->name);
                 server_admin_notice(spectator_id, "This world has no free seat now: you watch until one frees up.");
                 send_spectator_notice(spectator_id, SpectatorNotice_Joined, ALL_NET_CONNECTIONS_MASK); /* as a spectator */
-                numask_add(&told, spectator_id);
             }
             numask_add(&thin_watching, spectator_id);
             numask_add(&full_noted, spectator_id);

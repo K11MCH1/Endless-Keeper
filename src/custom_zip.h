@@ -34,6 +34,9 @@ extern "C" {
  */
 int fastUnzLocateFile(unzFile zip, const char *szFileName, int iCaseSensitivity);
 
+/** Read a cached position without seeking. The worker seeks once on its own handle. */
+int fastUnzGetFilePos(const char *szFileName, unz64_file_pos *file_pos);
+
 /**
  * @brief Build a case-insensitive name -> position cache for the given open zip,
  * used by fastUnzLocateFile(). Only one zip's cache is held at a time; pair every
@@ -50,7 +53,10 @@ int fastUnzClearCache(void);
  * @brief Endless Keeper: keep the next zip's cache over several passes (each opening that zip again) until
  * fastUnzReleaseCache(): building it again for the same zip keeps it, and fastUnzClearCache() waits.
  */
-void fastUnzHoldCache(void);
+void fastUnzHoldCache(const char *path);
+/* Finish all reads and close all handles before fastUnzReleaseCache. */
+unzFile fastUnzOpen(const char *path);
+const unsigned char *fastUnzHeldBytes(const char *path, size_t *size);
 void fastUnzReleaseCache(void);
 
 /**

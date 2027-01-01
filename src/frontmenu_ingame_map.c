@@ -55,6 +55,7 @@
 
 #include <math.h>
 #include "world_stream.h"
+#include "world_attract.h"
 #include "world_deathmatch.h"
 #include "world_creature_window.h"
 #include "config_keeperfx.h"
@@ -65,6 +66,7 @@
 #include "world_undead.h"
 #include "world_expedition.h"
 #include "roomspace_input.h"
+#include "net_state.h"
 #include "world_alarm.h"
 #include "world_side_panel.h"
 #include "dm_lobby.h"
@@ -706,29 +708,16 @@ unsigned short panel_map_code_at(MapSubtlCoord stl_x, MapSubtlCoord stl_y)
     return PanelMap[stl_x + (SubtlCodedCoords)stl_y * (game.map_subtiles_x + 1)];
 }
 
-void panel_map_update_subtile(PlayerNumber plyr_idx, MapSubtlCoord stl_x, MapSubtlCoord stl_y)
+static unsigned short panel_cell_colour(PlayerNumber plyr_idx, MapSubtlCoord stl_x, MapSubtlCoord stl_y,
+    const struct Map *mapblk, const struct SlabMap *slb, unsigned char mark_flags, TbBool revealed)
 {
-    MapSlabCoord slb_x = subtile_slab(stl_x);
-    MapSlabCoord slb_y = subtile_slab(stl_y);
-    SubtlCodedCoords stl_num = get_subtile_number(stl_x, stl_y);
-    struct Map *mapblk = get_map_block_at_pos(stl_num);
-    struct SlabMap *slb = get_slabmap_block(slb_x, slb_y);
-    const unsigned char mark_flags = dig_marks_display_flags(stl_x, stl_y, mapblk->flags); /* a thin client's own dig marks */
-    int col = 0;
-    PlayerNumber owner = slabmap_owner(slb);
-    if (owner < 0 || owner >= PLAYERS_MAX)
-        owner = PLAYER_NEUTRAL;
-    TbBool revealed;
-    if (get_my_player() == &local_observer_player) {
-        revealed = map_block_revealed_to_players(mapblk, local_observer_player.allied_players);
-    } else {
-        revealed = map_block_revealed(mapblk, plyr_idx);
-    }
     if ((mark_flags & SlbAtFlg_Unexplored) != 0)
-    {
-        col = PnC_Unexplored;
-    }
-    else if (revealed) {
+        return PnC_Unexplored;
+    int col = 0;
+    if (revealed) {
+        PlayerNumber owner = slabmap_owner(slb);
+        if (owner < 0 || owner >= PLAYERS_MAX)
+            owner = PLAYER_NEUTRAL;
         if ((slb->kind == SlbT_GOLD) || (slb->kind == SlbT_DENSEGOLD))
         {
             col = PnC_Gold;
@@ -803,6 +792,24 @@ void panel_map_update_subtile(PlayerNumber plyr_idx, MapSubtlCoord stl_x, MapSub
         }
 
     }
+    return col;
+}
+
+static void panel_update_cell(PlayerNumber plyr_idx, MapSubtlCoord stl_x, MapSubtlCoord stl_y, const PlayerBitFlags *vision)
+{
+    MapSlabCoord slb_x = subtile_slab(stl_x);
+    MapSlabCoord slb_y = subtile_slab(stl_y);
+    SubtlCodedCoords stl_num = get_subtile_number(stl_x, stl_y);
+    struct Map *mapblk = get_map_block_at_pos(stl_num);
+    struct SlabMap *slb = get_slabmap_block(slb_x, slb_y);
+    const unsigned char mark_flags = dig_marks_display_flags(stl_x, stl_y, mapblk->flags); /* a thin client's own dig marks */
+    TbBool revealed;
+    if (get_my_player() == &local_observer_player) {
+        revealed = map_block_revealed_to_players(mapblk, local_observer_player.allied_players);
+    } else {
+        revealed = map_block_revealed_in_scan(mapblk,plyr_idx,vision);
+    }
+    const unsigned short col = panel_cell_colour(plyr_idx, stl_x, stl_y, mapblk, slb, mark_flags, revealed);
     if (world_paged)
     {
         struct WorldPage *pg = wp_page_of_subtile(stl_x, stl_y);
@@ -814,9 +821,95 @@ void panel_map_update_subtile(PlayerNumber plyr_idx, MapSubtlCoord stl_x, MapSub
     *mapptr = col;
 }
 
+/* A paged scan already owns the page. Use the local visibility planes and
+   slab row directly instead of encoding and decoding the map position and
+   searching the page table again for each of the 2,304 panel entries. */
+static void panel_update_page(struct WorldPage *pg, long x, long y, long ex, long ey, const PlayerBitFlags *vision)
+{
+    const long x0 = (long)pg->cx * WP_CHUNK_STL, y0 = (long)pg->cy * WP_CHUNK_STL;
+    x = max(x, x0);
+    y = max(y, y0);
+    ex = min(ex, x0 + WP_CHUNK_STL);
+    ey = min(ey, y0 + WP_CHUNK_STL);
+    if (x >= ex || y >= ey)
+        return;
+    static int check = -1;
+    if (check < 0)
+        check = getenv("KFX_PERF_CHECK") != NULL;
+    const TbBool predicted = netstate_is_client(); /* mp: D30 */
+    TbBool high = false;
+    if (vision)
+        for (int j = 1; j < PLAYER_MASK_WORDS; ++j)
+            if (vision->w[j] && pg->visibility[j-1])
+                high = true;
+    for (long py = y; py < ey; ++py)
+    {
+        int i = (py-y0) * WP_CHUNK_STL + (x-x0);
+        const struct SlabMap *row = &pg->slab[((py-y0) / STL_PER_SLB) * WP_CHUNK_SLABS];
+        for (long px = x; px < ex; ++px, ++i)
+        {
+            if (!vision) {
+                /* Observers, debug fog and initialization keep the full checks. */
+                panel_update_cell(my_player_number, px, py, NULL);
+                continue;
+            }
+            const struct Map *block = &pg->map[i];
+            const unsigned char flags = predicted ? dig_marks_display_flags(px, py, block->flags) : block->flags;
+            const TbBool seen = (block->revealed & vision->w[0]) != 0 ||
+                (high && pmask_intersects(wp_visibility(pg, i), *vision));
+            const unsigned short col = panel_cell_colour(my_player_number, px, py, block,
+                &row[(px-x0) / STL_PER_SLB], flags, seen);
+            if (check) {
+                panel_update_cell(my_player_number, px, py, NULL);
+                if (col != pg->panel[i]) {
+                    ERRORLOG("Panel colour mismatch at (%ld,%ld): %d vs %d", px, py, col, pg->panel[i]);
+                    check = 0;
+                }
+            }
+            pg->panel[i] = col;
+        }
+    }
+}
+
+void panel_map_update_subtile(PlayerNumber plyr_idx, MapSubtlCoord stl_x, MapSubtlCoord stl_y)
+{
+    panel_update_cell(plyr_idx,stl_x,stl_y,NULL);
+}
+
+/* The terrain flood, individual reveals and post-init all refresh the same
+   local map. During synchronous keeper setup no intermediate frame is shown. */
+static unsigned panel_batch_depth;
+static TbBool panel_batch_dirty;
+
+void panel_map_batch_begin(void)
+{
+    ++panel_batch_depth;
+}
+
+void panel_map_batch_end(void)
+{
+    if (panel_batch_depth && --panel_batch_depth == 0 && panel_batch_dirty)
+    {
+        panel_batch_dirty = false;
+        panel_map_update(0, 0, game.map_subtiles_x+1, game.map_subtiles_y+1);
+    }
+}
+
 void panel_map_update(long x, long y, long w, long h)
 {
+    /* Attract runs are separate hidden worlds and never display a minimap.
+       Fog and exploration still update in the simulation as usual. */
+    if (world_attract_active())
+        return;
+    if (panel_batch_depth)
+    {
+        panel_batch_dirty = true;
+        return;
+    }
     SYNCDBG(17,"Starting for rect (%ld,%ld) at (%ld,%ld)",w,h,x,y);
+    PlayerBitFlags mask;
+    const PlayerBitFlags *vision = world_paged && get_my_player() != &local_observer_player ?
+        map_scan_vision(my_player_number,&mask) : NULL;
     if (world_paged)
     {
         /* only the loaded chunks have minimap codes */
@@ -824,32 +917,25 @@ void panel_map_update(long x, long y, long w, long h)
         map_loop_subtile_bounds(&bx1, &by1, &bx2, &by2);
         if (bx1 > bx2)
             return;
-        long ex = min(x + w, (long)bx2 + 1), ey = min(y + h, (long)by2 + 1);
-        x = max(x, (long)bx1);
-        y = max(y, (long)by1);
-        w = ex - x;
-        h = ey - y;
-        if ((w <= 0) || (h <= 0))
+        const long ex = min(min(x + w, (long)bx2 + 1), (long)game.map_tiles_x * STL_PER_SLB);
+        const long ey = min(min(y + h, (long)by2 + 1), (long)game.map_tiles_y * STL_PER_SLB);
+        x = max(max(x, (long)bx1), 0L);
+        y = max(max(y, (long)by1), 0L);
+        if (x >= ex || y >= ey)
             return;
-        if ((int64_t)w * h > 4 * (int64_t)WP_CHUNK_STL_CELLS)
-        {
-            /* a big rectangle (the whole map, a keeper's set-up): only the loaded pages it overlaps */
+        if ((int64_t)(ex-x) * (ey-y) > 4 * (int64_t)WP_CHUNK_STL_CELLS) {
+            /* A large rectangle can span distant and disjoint islands. */
             for (struct WorldPage *pg = wp_first(); pg != NULL; pg = pg->next)
-            {
-                const long px1 = max(x, (long)pg->cx * WP_CHUNK_STL), py1 = max(y, (long)pg->cy * WP_CHUNK_STL);
-                const long px2 = min(x + w, (long)pg->cx * WP_CHUNK_STL + WP_CHUNK_STL);
-                const long py2 = min(y + h, (long)pg->cy * WP_CHUNK_STL + WP_CHUNK_STL);
-                for (long py = py1; py < py2; py++)
-                {
-                    for (long px = px1; px < px2; px++)
-                    {
-                        if (subtile_has_slab(px, py))
-                            panel_map_update_subtile(my_player_number, px, py);
-                    }
+                panel_update_page(pg, x, y, ex, ey, vision);
+        } else {
+            for (long cy = y / WP_CHUNK_STL; cy <= (ey-1) / WP_CHUNK_STL; ++cy)
+                for (long cx = x / WP_CHUNK_STL; cx <= (ex-1) / WP_CHUNK_STL; ++cx) {
+                    struct WorldPage *pg = wp_page(cx, cy);
+                    if (pg)
+                        panel_update_page(pg, x, y, ex, ey, vision);
                 }
-            }
-            return;
         }
+        return;
     }
     MapSubtlCoord stl_x;
     MapSubtlCoord stl_y;
@@ -863,7 +949,7 @@ void panel_map_update(long x, long y, long w, long h)
                 break;
             if (subtile_has_slab(stl_x, stl_y))
             {
-                panel_map_update_subtile(my_player_number, stl_x, stl_y); //player->id number is still unitialized when this function is called at level start
+                panel_update_cell(my_player_number,stl_x,stl_y,vision); //player->id number is still unitialized when this function is called at level start
             }
         }
     }

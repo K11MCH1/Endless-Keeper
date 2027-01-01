@@ -340,6 +340,9 @@ int remove_workshop_item_from_amount_stored_f(PlayerNumber plyr_idx, ThingClass 
         ERRORLOG("%s: Can't remove item; player %d has no dungeon.",func_name,(int)plyr_idx);
         return WrkCrtS_None;
     }
+    /* Classic placement reserves the crate up front. A paid plan does
+       not, so its pickup must also cap the count on the shelf. Selling
+       and ownership transfer already deduct their own placeable stock. */
     long amount = 0;
     switch (tngclass)
     {
@@ -350,6 +353,11 @@ int remove_workshop_item_from_amount_stored_f(PlayerNumber plyr_idx, ThingClass 
         if (amount > 0) {
             SYNCDBG(8,"%s: Removing stored trap %s",func_name,trap_code_name(tngmodel));
             dungeon->mnfct_info.trap_amount_stored[tngmodel] = amount - 1;
+            if ((flags & WrkCrtF_Pickup) && world_workshop_rules(plyr_idx)) {
+                const int available = amount - 1 + dungeon->mnfct_info.trap_amount_offmap[tngmodel];
+                if (dungeon->mnfct_info.trap_amount_placeable[tngmodel] > available)
+                    dungeon->mnfct_info.trap_amount_placeable[tngmodel] = available;
+            }
             return WrkCrtS_Stored;
         }
         if ((flags & WrkCrtF_NoOffmap) == 0) {
@@ -369,6 +377,11 @@ int remove_workshop_item_from_amount_stored_f(PlayerNumber plyr_idx, ThingClass 
         if (amount > 0) {
             SYNCDBG(8,"%s: Removing stored door %s",func_name,door_code_name(tngmodel));
             dungeon->mnfct_info.door_amount_stored[tngmodel] = amount - 1;
+            if ((flags & WrkCrtF_Pickup) && world_workshop_rules(plyr_idx)) {
+                const int available = amount - 1 + dungeon->mnfct_info.door_amount_offmap[tngmodel];
+                if (dungeon->mnfct_info.door_amount_placeable[tngmodel] > available)
+                    dungeon->mnfct_info.door_amount_placeable[tngmodel] = available;
+            }
             return WrkCrtS_Stored;
         }
         if ((flags & WrkCrtF_NoOffmap) == 0) {

@@ -1752,9 +1752,8 @@ static void sh_read_ground(struct OpPlan *p, int dir, TbBool mirror, const uint8
 static TbBool op_place_clear(int64_t x1, int64_t y1, int64_t x2, int64_t y2)
 {
     struct WgWorld *gen = world_generator();
-    struct WgStructRef refs[2];
     const unsigned mask = (1u << WgT_Keeper) | (1u << WgT_Fortress) | (1u << WgT_Portal) | (1u << WgT_Reward);
-    if (wg_structures_in(gen, x1 - OP_MARGIN, y1 - OP_MARGIN, x2 + OP_MARGIN, y2 + OP_MARGIN, mask, refs, 2) > 0)
+    if (wg_has_structure(gen, x1 - OP_MARGIN, y1 - OP_MARGIN, x2 + OP_MARGIN, y2 + OP_MARGIN, mask))
         return false;
     if (world_stamps_overlap(x1 - OP_MARGIN, y1 - OP_MARGIN, x2 + OP_MARGIN, y2 + OP_MARGIN))
         return false;
@@ -1954,9 +1953,8 @@ static TbBool ft_fits(const struct OpPlan *p)
     y1--;
     x2++;
     y2++;
-    struct WgStructRef refs[2];
     const unsigned mask = (1u << WgT_Keeper) | (1u << WgT_Portal) | (1u << WgT_Reward);
-    if (wg_structures_in(world_generator(), x1, y1, x2, y2, mask, refs, 2) > 0)
+    if (wg_has_structure(world_generator(), x1, y1, x2, y2, mask))
         return false;
     if (sh_outpost_built_in_box(x1, y1, x2, y2) || world_stamps_overlap(x1, y1, x2, y2))
         return false;

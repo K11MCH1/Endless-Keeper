@@ -18,6 +18,7 @@
 #define UI_PAINT_H
 
 #include "bflib_basics.h"
+#include "kfx_jobs.h"
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -35,6 +36,9 @@ struct UiCanvas {
     unsigned char *px;  /* premultiplied RGBA, top row first */
     /* what is drawn is kept inside this (pixels) */
     int clip_x0, clip_y0, clip_x1, clip_y1;
+    /* Optional synchronous row dispatch for large fills on the main thread.
+       Plain canvases, including the repaint reference, draw serially. */
+    void (*parallel_for)(uint32_t count, uint32_t min_range, kfx_job_fn fn, void *args);
 };
 
 /* the book face (headings), the plain face (text), and a sharp face for numbers (the side panel's gold and levels:

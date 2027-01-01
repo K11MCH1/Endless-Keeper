@@ -643,7 +643,6 @@ TbBool map_position_has_sibling_slab(MapSlabCoord slb_x, MapSlabCoord slb_y, Sla
 TbBool map_position_initially_explored_for_player(PlayerNumber plyr_idx, MapSlabCoord slb_x, MapSlabCoord slb_y)
 {
     struct SlabMap* slb = get_slabmap_block(slb_x, slb_y);
-    struct Map* mapblk = get_map_block_at(slab_subtile_center(slb_x), slab_subtile_center(slb_y));
     // All owned ground is visible
     if (slabmap_owner(slb) == plyr_idx) {
         return true;
@@ -655,8 +654,8 @@ TbBool map_position_initially_explored_for_player(PlayerNumber plyr_idx, MapSlab
     if (dm_match_active() && !dm_resources_shown(NULL))
         return false;
     // Neutral entrances are visible
-    struct Room* room = room_get(slb->room_index);
-    if (((mapblk->flags & SlbAtFlg_IsRoom) != 0) && (room->kind == RoK_ENTRANCE) && (slabmap_owner(slb) == game.neutral_player_num)) {
+    struct Map* mapblk = get_map_block_at(slab_subtile_center(slb_x), slab_subtile_center(slb_y));
+    if (((mapblk->flags & SlbAtFlg_IsRoom) != 0) && (room_get(slb->room_index)->kind == RoK_ENTRANCE) && (slabmap_owner(slb) == game.neutral_player_num)) {
         return true;
     }
     // Slabs with specific flag are visible
@@ -1242,7 +1241,7 @@ void init_players(void)
     }
 }
 
-TbBool wp_check_map_pos_valid(struct Wander *wandr, SubtlCodedCoords stl_num)
+static TbBool wp_check_map_pos_valid(struct Wander *wandr, SubtlCodedCoords stl_num, const PlayerBitFlags *vision)
 {
     SYNCDBG(16,"Starting");
     struct Thing* heartng;
@@ -1255,7 +1254,7 @@ TbBool wp_check_map_pos_valid(struct Wander *wandr, SubtlCodedCoords stl_num)
     {
         mapblk = get_map_block_at_pos(stl_num);
         // Add only tiles which are revealed to the wandering player, unless it's heroes - for them, add all
-        if ((player_is_roaming(wandr->plyr_idx)) || map_block_revealed(mapblk, wandr->plyr_idx))
+        if ((player_is_roaming(wandr->plyr_idx)) || map_block_revealed_in_scan(mapblk,wandr->plyr_idx,vision))
         {
             slb = get_slabmap_for_subtile(stl_x, stl_y);
             if (((mapblk->flags & SlbAtFlg_Blocking) == 0) && (!subtile_is_unsafe(stl_x, stl_y))
@@ -1279,7 +1278,7 @@ TbBool wp_check_map_pos_valid(struct Wander *wandr, SubtlCodedCoords stl_num)
     {
         mapblk = get_map_block_at_pos(stl_num);
         // Add only tiles which are not revealed to the wandering player, unless it's heroes - for them, do nothing
-        if (!player_is_roaming(wandr->plyr_idx) && !map_block_revealed(mapblk, wandr->plyr_idx))
+        if (!player_is_roaming(wandr->plyr_idx) && !map_block_revealed_in_scan(mapblk,wandr->plyr_idx,vision))
         {
             if (((mapblk->flags & SlbAtFlg_Blocking) == 0) && (!subtile_is_unsafe(stl_x, stl_y)))
             {
@@ -1356,6 +1355,8 @@ long wander_point_initialise(struct Wander *wandr, PlayerNumber plyr_idx, unsign
     wandr->num_check_per_run = 20;
     wandr->max_found_per_check = 4;
     wandr->search_limiting_enabled = 0;
+    PlayerBitFlags mask;
+    const PlayerBitFlags *vision = map_scan_vision(plyr_idx,&mask);
 
     long stl_num_list_count = 0;
     SubtlCodedCoords* stl_num_list = (SubtlCodedCoords*)big_scratch;
@@ -1372,7 +1373,7 @@ long wander_point_initialise(struct Wander *wandr, PlayerNumber plyr_idx, unsign
         while (wp_slab_iter_next(&it, &slb_x, &slb_y, &slb))
         {
             SubtlCodedCoords stl_num = get_subtile_number_at_slab_center(slb_x, slb_y);
-            if (wp_check_map_pos_valid(wandr, stl_num))
+            if (wp_check_map_pos_valid(wandr, stl_num, vision))
             {
                 if (stl_num_list_count >= 0x10000/sizeof(SubtlCodedCoords)-1)
                     break;
@@ -1391,7 +1392,7 @@ long wander_point_initialise(struct Wander *wandr, PlayerNumber plyr_idx, unsign
         MapSlabCoord slb_x = slb_num_decode_x(slb_num);
         MapSlabCoord slb_y = slb_num_decode_y(slb_num);
         SubtlCodedCoords stl_num = get_subtile_number_at_slab_center(slb_x, slb_y);
-        if (wp_check_map_pos_valid(wandr, stl_num))
+        if (wp_check_map_pos_valid(wandr, stl_num, vision))
         {
             if (stl_num_list_count >= 0x10000/sizeof(SubtlCodedCoords)-1)
                 break;
@@ -1414,6 +1415,8 @@ long wander_point_initialise(struct Wander *wandr, PlayerNumber plyr_idx, unsign
 #define LOCAL_LIST_SIZE 20
 long wander_point_update(struct Wander *wandr)
 {
+    PlayerBitFlags mask;
+    const PlayerBitFlags *vision = map_scan_vision(wandr->plyr_idx,&mask);
     SubtlCodedCoords stl_num_list[LOCAL_LIST_SIZE];
     SYNCDBG(6,"Starting");
     if (world_paged)
@@ -1435,7 +1438,7 @@ long wander_point_update(struct Wander *wandr)
         {
             wp_rowmajor_slab(pos, &slb_x, &slb_y);
             SubtlCodedCoords stl_num = get_subtile_number_at_slab_center(slb_x, slb_y);
-            if (wp_check_map_pos_valid(wandr, stl_num))
+            if (wp_check_map_pos_valid(wandr, stl_num, vision))
             {
                 if (paged_list_count >= LOCAL_LIST_SIZE)
                     break;
@@ -1467,7 +1470,7 @@ long wander_point_update(struct Wander *wandr)
         MapSlabCoord slb_x = slb_num_decode_x(slb_num);
         MapSlabCoord slb_y = slb_num_decode_y(slb_num);
         SubtlCodedCoords stl_num = get_subtile_number_at_slab_center(slb_x, slb_y);
-        if (wp_check_map_pos_valid(wandr, stl_num))
+        if (wp_check_map_pos_valid(wandr, stl_num, vision))
         {
             if (stl_num_list_count >= LOCAL_LIST_SIZE)
                 break;

@@ -1099,8 +1099,8 @@ void builtin_server_pause_reset(void)
 }
 
 /* test hook KFX_BUILTIN_TEST=1 (the game): 10 s into the world x2 speed (the speed key's code), at 16 s normal speed, at
-   22 s pause (the pause key's packet), at 28 s unpause, at 34 s the last line; each step logs the world's turn and its
-   turns a second since the step before. In single player too (the built-in server off), for comparing */
+   22 s request pause. Measure six seconds after the pause takes effect, then resume for six seconds.
+   In single player too (the built-in server off), for comparing. */
 /* KFX_MEM_MARKS: the first turn played here, 400 and 2000 turns later (every mode) */
 static void memory_marks_turn(void)
 {
@@ -1177,13 +1177,38 @@ void builtin_server_test_frame(void)
         turn_before = game.play_gameturn;
         return;
     }
-    static const unsigned long step_ms[5] = {10000, 16000, 22000, 28000, 34000};
-    if (now - t0 < step_ms[step])
-        return;
+    static const unsigned long step_ms[] = {10000, 16000, 22000};
+    static TbBool pause_seen = false;
+    static TbBool held = true;
+    if (step < 3) {
+        if (now - t0 < step_ms[step])
+            return;
+    } else {
+        if (step == 3) {
+            // A turn may already be in flight when the key is pressed.
+            // Begin at the first frame with the server's pause notice.
+            const TbBool paused = (game.operation_flags & GOF_Paused) &&
+                (!builtin_server_playing() || (server_pause.told && server_pause.paused));
+            if (!pause_seen) {
+                if (!paused)
+                    return;
+                pause_seen = true;
+                at_before = now;
+                turn_before = game.play_gameturn;
+            }
+            if (!paused || game.play_gameturn != turn_before)
+                held = false;
+        }
+        if (now - at_before < 6000)
+            return;
+        if (step == 3)
+            JUSTMSG("Built-in server test: held pause on the same turn for six seconds: %s", held ? "yes" : "no");
+    }
     const double secs = (now - at_before) / 1000.0;
-    JUSTMSG("Built-in server test: step %d at %.1f s: turn %lu, %.1f turns a second since the step before, paused %d, "
+    JUSTMSG("Built-in server test: step %d at %.1f s: turn %lu, %.1f turns a second since the %s, paused %d, "
         "speed x%d, built-in %d; the dial: %s %ld", step, (now - t0) / 1000.0, (unsigned long)game.play_gameturn,
-        (secs > 0) ? (double)(game.play_gameturn - turn_before) / secs : 0.0, (int)((game.operation_flags & GOF_Paused) != 0),
+        (secs > 0) ? (double)(game.play_gameturn - turn_before) / secs : 0.0,
+        step == 3 ? "pause took effect" : "step before", (int)((game.operation_flags & GOF_Paused) != 0),
         local_state.fast_forward, (int)builtin_server_playing(), world_is_day() ? "Day" : "Night", world_day_number());
     at_before = now;
     turn_before = game.play_gameturn;

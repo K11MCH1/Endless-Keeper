@@ -176,6 +176,8 @@ void save_still()
     const int w = (int)g_shared->width[slot], h = (int)g_shared->height[slot];
     if ((w < 32) || (h < 32) || ((size_t)w * h * 4 > g_shared->capacity))
         return;
+    /* Rate-limit attempts as well as successes, including read-only installs. */
+    g_still_saved_at = SDL_GetTicks();
     const unsigned char *src = g_pictures + (size_t)slot * g_shared->capacity;
     const uint32_t head[2] = {(uint32_t)(w / 2), (uint32_t)(h / 2)};
     std::vector<unsigned char> px((size_t)head[0] * head[1] * 4);
@@ -195,11 +197,13 @@ void save_still()
     FILE *f = fopen(narrow(still_file()).c_str(), "wb");
 #endif
     if (f == nullptr)
+    {
+        note("Background: unable to open the preview for writing");
         return;
-    fwrite(head, 4, 2, f);
-    fwrite(px.data(), 1, px.size(), f);
-    fclose(f);
-    g_still_saved_at = SDL_GetTicks();
+    }
+    const bool written = fwrite(head, 4, 2, f) == 2 && fwrite(px.data(), 1, px.size(), f) == px.size();
+    if (fclose(f) != 0 || !written)
+        note("Background: unable to save the preview");
 }
 
 bool start_process_impl(const std::wstring exe, const std::wstring dir)
@@ -245,7 +249,6 @@ bool start_process_impl(const std::wstring exe, const std::wstring dir)
         "-cfg", "BUILTIN_SERVER=OFF", "-cfg", "MATCHMAKING_SERVER=OFF"});
     if (!pid)
     {
-        g_wanted = false;
         note("Background: could not start endlesskeeper");
         return false;
     }
@@ -271,6 +274,7 @@ bool start_process()
     g_seen = 0;
     g_have_picture = false;
     g_first_noted = false;
+    g_live = g_shown = 0;
     {
         std::lock_guard<std::mutex> lock(g_proc_mx);
         g_spawning = true;
@@ -278,8 +282,14 @@ bool start_process()
     }
     const std::wstring exe = g_exe, dir = g_dir;
     g_spawn_thread = std::thread([exe, dir]() {
-        start_process_impl(exe, dir);
+        const bool started = start_process_impl(exe, dir);
         std::lock_guard<std::mutex> lock(g_proc_mx);
+        if (!started)
+        {
+            ++g_quick_ends;
+            g_retry_at = SDL_GetTicks() + 2000;
+            note("Background: failed start %d of 3", g_quick_ends);
+        }
         g_spawning = false;
     });
     return true;
@@ -356,7 +366,11 @@ void engine_view_resume()
     if ((g_shared == nullptr) || g_wanted)
         return;
     g_wanted = true;
-    g_quick_ends = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_proc_mx);
+        g_quick_ends = 0;
+        g_retry_at = 0;
+    }
     start_process();
 }
 
@@ -466,8 +480,8 @@ void engine_view_update(float dt)
     const float target = (g_have_picture && (g_shared->fade < 255)) ? 1.0f : 0.0f;
     const float shown_rate = (g_still != nullptr) ? 4.0f : 2.0f;
     g_shown += (target - g_shown) * std::min(1.0f, dt * shown_rate);
-    /* the live picture takes over from the still one in a second, once the hidden game shows its first scene */
-    g_live = std::max(0.0f, std::min(1.0f, g_live + (((target > 0) && (g_shared->fade < 60)) ? dt : -dt * 3.0f)));
+    /* A short blend on recovery. The first normal frame already contains the live scene. */
+    g_live = std::max(0.0f, std::min(1.0f, g_live + (((target > 0) && (g_shared->fade < 60)) ? dt * 4.0f : -dt * 3.0f)));
     if (g_have_picture && (SDL_GetTicks() - g_still_saved_at > 30000))
         save_still();
 }
@@ -506,6 +520,12 @@ void engine_view_focus(float x, float y)
 {
     g_focus_x = x;
     g_focus_y = y;
+}
+
+void engine_view_reveal()
+{
+    if (engine_view_ready())
+        g_live = g_shown = 1.0f;
 }
 
 bool engine_view_ready()

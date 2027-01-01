@@ -602,10 +602,32 @@ unsigned long remove_unwanted_things_from_floor_slab(MapSlabCoord slb_x, MapSlab
     return removed_num;
 }
 
+/* A new page is usually empty. Check the whole footprint including the
+ * surrounding ring before fetching things. Keep the original sweep across
+ * page boundaries and whenever destruction could change another chain. */
+static TbBool slab_footprint_empty(MapSubtlCoord x, MapSubtlCoord y)
+{
+    const int width = STL_PER_SLB + 2;
+    if (x < 0 || y < 0 || x % WP_CHUNK_STL > WP_CHUNK_STL - width ||
+        y % WP_CHUNK_STL > WP_CHUNK_STL - width)
+        return false;
+    const struct WorldPage *page = wp_page_of_subtile(x, y);
+    if (!page)
+        return true;
+    const int at = wp_stl_index(x, y);
+    for (int j = 0; j < width; ++j)
+        for (int i = 0; i < width; ++i)
+            if (page->map[at + j * WP_CHUNK_STL + i].mapwho)
+                return false;
+    return true;
+}
+
 static void delete_attached_things_on_slab(long slb_x, long slb_y)
 {
     MapSubtlCoord stl_x = slab_subtile(slb_x,-1);
     MapSubtlCoord stl_y = slab_subtile(slb_y,-1);
+    if (world_paged && slab_footprint_empty(stl_x, stl_y))
+        return;
 
     unsigned long k = 0;
     for (MapSubtlCoord y = stl_y; y < stl_y+STL_PER_SLB+2; y++)
@@ -613,7 +635,7 @@ static void delete_attached_things_on_slab(long slb_x, long slb_y)
         for (MapSubtlCoord x = stl_x; x < stl_x+STL_PER_SLB+2; x++)
         {
             struct Map *mapblk = get_map_block_at(x,y);
-            if (mapblk == INVALID_MAP_BLOCK)
+            if (mapblk == INVALID_MAP_BLOCK || !mapblk->mapwho)
             {
                 continue;
             }
@@ -669,140 +691,182 @@ void delete_column(ColumnIndex col_idx)
     col->use = 0;
 }
 
+// Active columns are permanent slab templates. Only generated columns count
+// map references. In particular, index zero is the shared empty sentinel.
+static void release_map_column(struct Map *block)
+{
+    const ColumnIndex index = block->col_idx;
+    block->col_idx = 0;
+    if (index <= 0 || index >= COLUMNS_COUNT)
+        return;
+    struct Column *col = &game.columns_data[index];
+    if (col->bitfields & CLF_ACTIVE)
+        return;
+    if (col->use > 1)
+        --col->use;
+    else
+        delete_column(index);
+}
+
 void remove_block_from_map_element(MapSubtlCoord stl_x, MapSubtlCoord stl_y)
 {
-    struct Map *mapblk;
-    mapblk = get_map_block_at(stl_x, stl_y);
-    int col_idx;
-    col_idx = get_mapblk_column_index(mapblk);
-    struct Column *col;
-    col = get_column(col_idx);
-    col->use--;
-    if (((col->bitfields & CLF_ACTIVE) == 0) && (col->use <= 0)) {
-        delete_column(col_idx);
+    struct Map *block = get_map_block_at(stl_x, stl_y);
+    if (block != INVALID_MAP_BLOCK)
+        release_map_column(block);
+}
+
+static void place_map_column(struct Map *block, struct Column *ncol)
+{
+    release_map_column(block);
+    long index = find_column(ncol);
+    if (index <= 0) {
+        index = create_column(ncol);
+        if (index <= 0) {
+            ERRORLOG("Cannot allocate column");
+            return;
+        }
     }
-    set_mapblk_column_index(mapblk, 0);
+    block->col_idx = index;
+    struct Column *col = &game.columns_data[index];
+    if (!(col->bitfields & CLF_ACTIVE))
+        ++col->use;
 }
 
 void place_column_on_map_element(struct Column *ncol, MapSubtlCoord stl_x, MapSubtlCoord stl_y)
 {
-    //void place_column_on_map_element(struct Column *col, unsigned short a2, unsigned short a3)
-    remove_block_from_map_element(stl_x, stl_y);
-    long col_idx;
-    col_idx = find_column(ncol);
-    if (col_idx <= 0)
-    {
-        col_idx = create_column(ncol);
-        if (col_idx <= 0) {
-          ERRORLOG("Cannot allocate column");
+    struct Map *block = get_map_block_at(stl_x, stl_y);
+    if (block != INVALID_MAP_BLOCK)
+        place_map_column(block, ncol);
+}
+
+static void copy_cube_groups(struct Map *block, short itm_idx, MapSubtlCoord stl_x, MapSubtlCoord stl_y, int *colour)
+{
+    if (itm_idx >= 0 || -itm_idx >= COLUMNS_COUNT) {
+        ERRORLOG("Invalid slab column %d", (int)itm_idx);
+        return;
+    }
+    if (block == INVALID_MAP_BLOCK)
+        return;
+    const struct Column *base = &game.columns_data[-itm_idx];
+    struct Column col;
+    TbBool changed = false;
+    for (int i = 0; i < COLUMN_STACK_HEIGHT; i++) {
+        unsigned int model = base->cubes[i];
+        if (model == 0)
+            continue;
+        // Read the byte in place. The packed Game may not align CubeConfigStats.
+        if (model >= CUBE_ITEMS_MAX)
+            model = 0;
+        const unsigned int group = game.conf.cube_conf.cube_cfgstats[model].ownershipGroup;
+        if (group == 0 || group >= CUBE_OWNERSHIP_GROUPS)
+            continue;
+        if (*colour < 0) {
+            const struct SlabMap *slb = get_slabmap_for_subtile(stl_x, stl_y);
+            *colour = get_player_color_idx(slabmap_owner(slb));
+        }
+        if (*colour >= COLOURS_COUNT)
+            continue;
+        const unsigned short cube = game.conf.cube_conf.cube_bits[group][*colour];
+        if (cube != 0) {
+            if (!changed) {
+                col = *base;
+                changed = true;
+            }
+            col.cubes[i] = cube;
         }
     }
-    {
-        struct Map *mapblk;
-        mapblk = get_map_block_at(stl_x, stl_y);
-        set_mapblk_column_index(mapblk, col_idx);
-        struct Column *col;
-        col = get_column(col_idx);
-        col->use++;
+    // Keep the original template when the player has no replacement cube.
+    // Redrawing an unchanged temporary column also keeps its existing reference.
+    if (!changed) {
+        if (block->col_idx == -itm_idx)
+            return;
+        if (base->bitfields & CLF_ACTIVE) {
+            release_map_column(block);
+            block->col_idx = -itm_idx;
+            return;
+        }
+        col = *base;
     }
+    col.use = 0;
+    col.bitfields &= ~CLF_ACTIVE;
+    place_map_column(block, &col);
 }
 
 void copy_block_with_cube_groups(short itm_idx, MapSubtlCoord stl_x, MapSubtlCoord stl_y)
 {
-    if (itm_idx >= 0) {
-      ERRORLOG("We should only be dealing with columns now");
-      return;
+    int colour = -1;
+    copy_cube_groups(get_map_block_at(stl_x, stl_y), itm_idx, stl_x, stl_y, &colour);
+}
+
+static void set_block_collision(struct Map *block, const struct SlabConfigStats *stats, MapSubtlCoord x, MapSubtlCoord y)
+{
+    const int index = block->col_idx;
+    if (index <= 0 || index >= COLUMNS_COUNT) {
+        ERRORLOG("Invalid column at (%d,%d)", (int)x, (int)y);
+        return;
     }
-    struct Column col;
-    memcpy(&col, &game.columns_data[-itm_idx], sizeof(struct Column));
-    col.use = 0;
-    col.bitfields &= ~0x01;
-    TbBool found;
-    found = false;
-    int i;
-    for (i=0; i < COLUMN_STACK_HEIGHT; i++)
-    {
-        if (col.cubes[i] > 0)
-        {
-            struct CubeConfigStats* cubed = get_cube_model_stats(col.cubes[i]);
-            if (cubed->ownershipGroup > 0) {
-                struct SlabMap *slb;
-                slb = get_slabmap_for_subtile(stl_x, stl_y);
-                unsigned short new_cube = game.conf.cube_conf.cube_bits[cubed->ownershipGroup][get_player_color_idx(slabmap_owner(slb))];
-                if (new_cube > 0) {
-                    found = true;
-                    col.cubes[i] = new_cube;
-                }
-                // else: no cube for this player (e.g. neutral owner); keep original template
-                // cube so the map block stores the template index via the else branch below,
-                // preserving ownershipGroup for future ownership changes.
-            }
-        }
-    }
-    if (found) {
-        place_column_on_map_element(&col, stl_x, stl_y);
-    } else
-    {
-        struct Map *mapblk;
-        mapblk = get_map_block_at(stl_x, stl_y);
-        set_mapblk_column_index(mapblk, -itm_idx);
-    }
+    /* Count consecutive solid cubes from the floor. The inverted 16-bit
+       mask always has a set bit after widening to unsigned int. */
+    const unsigned int mask = game.columns_data[index].solidmask;
+    const int height = min(__builtin_ctz(~mask), map_subtiles_z);
+    block->flags &= SlbAtFlg_TaggedValuable | SlbAtFlg_Unexplored;
+    block->flags |= stats->block_flags_height < height ? stats->block_flags : stats->noblck_flags;
+}
+
+void update_map_collide(SlabKind slbkind, MapSubtlCoord stl_x, MapSubtlCoord stl_y)
+{
+    struct Map *block = get_map_block_at(stl_x, stl_y);
+    if (block != INVALID_MAP_BLOCK)
+        set_block_collision(block, get_slab_kind_stats(slbkind), stl_x, stl_y);
+}
+
+static unsigned char liquid_wibble(MapSubtlCoord x, MapSubtlCoord y, unsigned char wibble)
+{
+    const MapSlabCoord sx = subtile_slab(x), sy = subtile_slab(y);
+    const TbBool west = x % STL_PER_SLB == 0;
+    const TbBool north = y % STL_PER_SLB == 0;
+    if ((west && !slab_kind_is_liquid(get_slabmap_block(sx-1, sy)->kind)) ||
+        (north && !slab_kind_is_liquid(get_slabmap_block(sx, sy-1)->kind)) ||
+        (west && north && !slab_kind_is_liquid(get_slabmap_block(sx-1, sy-1)->kind)))
+        return 1;
+    return wibble;
 }
 
 void set_subtile_wibble(SlabKind slbkind, MapSubtlCoord stl_x, MapSubtlCoord stl_y)
 {
-    unsigned char wibble = get_slab_kind_stats(slbkind)->wibble;
-    if (slab_kind_is_liquid(slbkind))
-    {
-        MapSlabCoord slb_x = subtile_slab(stl_x);
-        MapSlabCoord slb_y = subtile_slab(stl_y);
-        MapSlabCoord start_slb_x = slb_x;
-        MapSlabCoord start_slb_y = slb_y;
-
-        if ((stl_x % STL_PER_SLB) == 0) {
-            start_slb_x--;
-        }
-        if ((stl_y % STL_PER_SLB) == 0) {
-            start_slb_y--;
-        }
-        for (MapSlabCoord y = start_slb_y; y <= slb_y; y++) {
-            for (MapSlabCoord x = start_slb_x; x <= slb_x; x++) {
-                if (((x != slb_x) || (y != slb_y)) && !slab_kind_is_liquid(get_slabmap_block(x, y)->kind)) {
-                    wibble = 1;
-                }
-            }
-        }
+    struct Map *block = get_map_block_at(stl_x, stl_y);
+    if (block != INVALID_MAP_BLOCK) {
+        const unsigned char wibble = get_slab_kind_stats(slbkind)->wibble;
+        block->wibble_value = slab_kind_is_liquid(slbkind) ? liquid_wibble(stl_x, stl_y, wibble) : wibble;
     }
-    set_mapblk_wibble_value(get_map_block_at(stl_x, stl_y), wibble);
 }
 
 void place_slab_columns(SlabKind slbkind, MapSubtlCoord stl_x, MapSubtlCoord stl_y, const ColumnIndex *col_idx)
 {
-    struct SlabConfigStats *slabst;
-    slabst = get_slab_kind_stats(slbkind);
-    if (slabst->wlb_type != WlbT_Bridge)
-    {
-        struct SlabMap *slb;
-        slb = get_slabmap_for_subtile(stl_x, stl_y);
-        slabmap_set_wlb(slb, slabst->wlb_type);
-    }
-    int dx;
-    int dy;
+    const struct SlabConfigStats *stats = get_slab_kind_stats(slbkind);
+    if (stats->wlb_type != WlbT_Bridge)
+        slabmap_set_wlb(get_slabmap_for_subtile(stl_x, stl_y), stats->wlb_type);
 
-    const ColumnIndex *colid;
-    colid = col_idx;
-    for (dy=0; dy < STL_PER_SLB; dy++)
+    /* An aligned slab lies entirely inside one page. Column placement
+       never releases pages or changes the slab's owner. */
+    const TbBool aligned = stl_x % STL_PER_SLB == 0 && stl_y % STL_PER_SLB == 0;
+    struct WorldPage *page = world_paged && aligned ? wp_page_of_subtile(stl_x, stl_y) : NULL;
+    const int start = page ? wp_stl_index(stl_x, stl_y) : 0;
+    const TbBool liquid = slab_kind_is_liquid(slbkind);
+    int colour = -1;
+    for (int dy = 0; dy < STL_PER_SLB; ++dy)
     {
-        for (dx=0; dx  < STL_PER_SLB; dx++)
+        for (int dx = 0; dx < STL_PER_SLB; ++dx)
         {
-            copy_block_with_cube_groups(*colid, stl_x+dx, stl_y+dy);
-            int column_index_check;
-            column_index_check = -*colid;
-            if ( column_index_check < 0 )
-              ERRORLOG("BBlocks instead of columns");
-            update_map_collide(slbkind, stl_x+dx, stl_y+dy);
-            set_subtile_wibble(slbkind, stl_x+dx, stl_y+dy);
-            colid++;
+            const MapSubtlCoord x = stl_x + dx, y = stl_y + dy;
+            struct Map *block = page ? &page->map[start + dy * WP_CHUNK_STL + dx] : get_map_block_at(x, y);
+            if (block == INVALID_MAP_BLOCK)
+                continue;
+            if (!aligned)
+                colour = -1;
+            copy_cube_groups(block, col_idx[dy * STL_PER_SLB + dx], x, y, &colour);
+            set_block_collision(block, stats, x, y);
+            block->wibble_value = liquid ? liquid_wibble(x, y, stats->wibble) : stats->wibble;
         }
     }
 }

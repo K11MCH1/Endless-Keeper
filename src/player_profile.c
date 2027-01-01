@@ -233,6 +233,10 @@ static void observe_round(void)
             if (report->mark[k].kind == DmDisconnect && report->mark[k].seat == self) ++e->disconnects;
         if (report->finished) {
             enum DmOutcome result = dm_outcome(&setup,self,report->eliminated);
+            /* With multiple teams surviving, only a final report can tell
+             * us the last human is out. Their surviving teams draw. Teams
+             * already eliminated keep their losses. */
+            if (result == DmO_Playing) result = DmO_Draw;
             if (result == DmO_Won) e->result = CareerWin;
             if (result == DmO_Lost) e->result = CareerLoss;
             if (result == DmO_Draw) e->result = CareerDraw;

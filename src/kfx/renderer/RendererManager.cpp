@@ -876,6 +876,11 @@ void RendererTileSetChanged(int set)
     TileAtlas_SetChanged(set);
 }
 
+void RendererPrepareTileSet(int set)
+{
+    TileAtlas_SetLayer(set);
+}
+
 void RendererRequestVideoMemoryLog(const char* when, int delay_frames)
 {
     s_vram_log_delay = (delay_frames > 0) ? delay_frames : 0;

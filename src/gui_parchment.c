@@ -955,10 +955,10 @@ void parchment_dm_preview(const struct DmArena *arena, unsigned char *pixels)
     const TbBool reveal = dm_resources_shown(&dm_room.rules);
     const int styles[WgS_COUNT] = {
         [WgS_Rock] = 0, [WgS_Earth] = OMapSt_Wall, [WgS_Wall] = OMapSt_Wall,
-        [WgS_Gold] = reveal ? OMapSt_Gold : OMapSt_Wall,
-        [WgS_DenseGold] = reveal ? OMapSt_Gold : OMapSt_Wall,
-        [WgS_Gems] = reveal ? OMapSt_Gems : OMapSt_Wall,
-        [WgS_Portal] = reveal ? player_room_colours[2] : OMapSt_Wall,
+        [WgS_Gold] = OMapSt_Gold,
+        [WgS_DenseGold] = OMapSt_Gold,
+        [WgS_Gems] = OMapSt_Gems,
+        [WgS_Portal] = player_room_colours[2],
         [WgS_Path] = player_path_colours[PLAYER_NEUTRAL],
         [WgS_Ice] = player_path_colours[PLAYER_NEUTRAL],
         [WgS_Lava] = OMapSt_Lava, [WgS_Water] = OMapSt_Water,
@@ -966,7 +966,7 @@ void parchment_dm_preview(const struct DmArena *arena, unsigned char *pixels)
     unsigned char ink[WgS_COUNT];
     memset(ink,PMAP_BACKGROUND,sizeof(ink));
     draw_overhead_style_row(ink,WgS_COUNT,styles,WgS_COUNT,1);
-    wg_dm_preview(b,arena,count,pixels);
+    wg_dm_preview(b,arena,count,reveal,pixels);
     /* Only the generator decides which slabs are a Heart or claimed.
      * Index each occupied chunk by its position in the unpadded grid. */
     unsigned char seats[DmMaxSide/WG_CHUNK][DmMaxSide/WG_CHUNK] = {{0}};

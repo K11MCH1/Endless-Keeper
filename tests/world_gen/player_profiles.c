@@ -90,6 +90,27 @@ int main(void)
     assert(entry(same_id,true,0)->world.hearts == 4 && career->count == 4);
     restart();
 
+    /* Last human out, two bot teams remain. A final report settles a draw
+     * for the ally's team, even after a frozen early elimination report. */
+    ++r->revision;
+    dm_room.humans = 1;
+    r->member[2].bot = 1;
+    r->member[2].slot = 8;
+    dm_report.eliminated = 1;
+    dm_report.finished = 0;
+    observe_round();
+    assert(career->rows[0].result == CareerPending);
+    dm_report.finished = 1;
+    observe_round();
+    assert(career->rows[0].result == CareerDraw);
+    restart();
+    assert(profile_read()->rows[0].result == CareerDraw);
+    ++r->revision;
+    r->member[1].team = 3; /* Both remaining teams are opponents. */
+    observe_round();
+    assert(career->rows[0].result == CareerLoss);
+    restart();
+
     /* Reject truncated or damaged records without replacing the player's file. */
     char path[DISKPATH_SIZE];
     size_t size;

@@ -50,7 +50,8 @@ struct WorldTradeSlot {
     uint8_t cr_level;    /* 1..10 */
     uint8_t gem_grade;   /* 1..10 for Gem */
     uint16_t ref_id;     /* ThingIndex (Creature/Prisoner) or inventory slot (Gem) */
-    uint16_t pad;
+    uint8_t paydays_owed;    /* Creature only. Reuse two reserved bytes on the wire. */
+    int8_t paydays_advanced;
     int32_t creation_turn; /* distinguish recycled creature slots */
     int32_t cr_health;
     int32_t cr_max_hp;

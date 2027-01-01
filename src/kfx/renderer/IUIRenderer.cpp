@@ -49,7 +49,8 @@ void IUIRenderer::RegisterSpriteHandle(SpriteHandle h, const struct TbSprite* sp
 
 SpriteHandle IUIRenderer::ResolveSprite(const struct TbSprite* spr)
 {
-    if (!spr) return kInvalidSpriteHandle;
+    // Sheet index zero is often a reserved blank with no pixels to upload.
+    if (!spr || !spr->SWidth || !spr->SHeight) return kInvalidSpriteHandle;
     std::lock_guard<std::mutex> guard(m_handle_mutex);
     auto it = m_sprite_to_handle.find(spr);
     if (it != m_sprite_to_handle.end())

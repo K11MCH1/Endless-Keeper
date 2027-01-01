@@ -41,6 +41,7 @@ int front_main_back_state(int state);
  *  picture is wanted). */
 TbBool front_main_background(void);
 /** After draw_gui: the main menu's title and buttons, or the page, painted. */
+void front_main_prepare_title(void);
 void front_main_draw(void);
 void front_profile_poll(void);
 TbBool front_social_lobby(void);
